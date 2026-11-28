@@ -1,5 +1,5 @@
 /**
- * 广东海洋大学 · 学业信息探测（调试用）v0.5
+ * 广东海洋大学 · 学业信息探测（调试用）v0.6
  * @author GDou Student
  *
  * 用法：选择本调试适配器 → 在目标页面（教务系统课表/考试/成绩/创新分，
@@ -12,6 +12,75 @@
 
 const PAGE_CHARS = 2600;  // 每页字符数（页面可滚动，不会被截断）
 const MAX_API = 6;        // 最多探测的数据接口数
+
+// 三个教务手机版页面（Angular 前端渲染，数据接口藏在页面 JS 里，本脚本自动发现）
+const DISCOVER_TARGETS = [
+    ["学分及退课情况页",
+     "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkxfhtqkIndex.html?gnmkdm=N255076&layout=default&hasHeader=true"],
+    ["考试查询页",
+     "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/pkmdgl/ksmdglMobile_cxKsmdglIndex.html?hasHeader=true"],
+    ["成绩查询页1",
+     "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/pkmdgl/cjmdglMobile_cxCjmdglIndex.html?hasHeader=true"],
+    ["成绩查询页2",
+     "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/pkmdgl/cjmdglMobile_cxXscjmdglIndex.html?hasHeader=true"]
+];
+
+/**
+ * API 自动发现：抓页面 HTML → 提取 <script src> → 抓 JS → 正则找数据接口线索
+ */
+async function discoverApis() {
+    const report = [];
+    for (const [name, pageUrl] of DISCOVER_TARGETS) {
+        const lines = ["◆ " + name];
+        try {
+            const resp = await fetch(pageUrl, { credentials: "include" });
+            const html = await resp.text();
+            lines.push("页面状态: " + resp.status + "，长度 " + html.length);
+
+            // 提取脚本地址（相对路径基于页面 URL 绝对化）
+            const srcs = [];
+            const re = /<script[^>]+src=["']([^"']+)["']/gi;
+            let m;
+            while ((m = re.exec(html)) !== null) {
+                try { srcs.push(new URL(m[1], pageUrl).href); } catch (e) {}
+            }
+            lines.push("脚本数: " + srcs.length);
+
+            const found = new Set();
+            let fetched = 0;
+            for (const s of srcs) {
+                if (fetched >= 5) break;
+                fetched++;
+                try {
+                    const r2 = await fetch(s, { credentials: "include" });
+                    if (!r2.ok) continue;
+                    const js = await r2.text();
+                    // 正方教务接口特征：*_cx*.html / gnmkdm= / doType= / .do 接口
+                    for (const re2 of [
+                        /[\w/]*_[cC][xX][\w]*\.(?:html|do)[^"'`\s)<>,]*/g,
+                        /gnmkdm=[NA]\d+/g,
+                        /doType=\w+/g
+                    ]) {
+                        let m2;
+                        while ((m2 = re2.exec(js)) !== null) found.add(m2[0]);
+                    }
+                } catch (e) { /* 跳过 */ }
+            }
+            if (found.size) {
+                const list = [...found].slice(0, 25);
+                lines.push("接口线索（前 " + list.length + " 条）:");
+                list.forEach(u => lines.push("  " + u));
+            } else {
+                lines.push("未在 JS 中发现接口线索（可能是框架外链脚本）");
+            }
+        } catch (e) {
+            lines.push("抓取失败: " + e.message);
+        }
+        report.push(lines.join("\n"));
+    }
+    return report.join("\n\n");
+}
+
 
 /** 禁用页面上的白屏遮蔽样式（调试时需要看到原始内容） */
 function disableWhiteoutStyles() {
@@ -187,7 +256,7 @@ async function run() {
     // 2. 页面可见文本
     await showPaged("学业探测·页面文本", text);
 
-    // 3. 数据接口回包
+    // 4. 数据接口回包
     const apis = collectApiEndpoints();
     if (apis.length) {
         await showScreen("学业探测·接口列表",
@@ -197,8 +266,19 @@ async function run() {
         await probeApis();
     } else {
         await showScreen("学业探测·接口列表",
-            "本页未发现 .do 数据接口（可能页面早已加载完，刷新本页后立刻点执行导入再试）。",
-            "完成");
+            "本页未发现 .do 数据接口（属正常，进入下一环节）。",
+            "下一页");
+    }
+
+    // 5. API 自动发现（抓教务手机版页面 JS，找数据接口）
+    await showScreen("学业探测·API发现",
+        "即将抓取学分页/考试页/成绩页的脚本代码，自动寻找它们背后的数据接口。" +
+        "\n需要约 20-40 秒，请耐心等待。", "开始");
+    try {
+        const report = await discoverApis();
+        await showPaged("学业探测·API发现结果", report);
+    } catch (e) {
+        await showScreen("学业探测·API发现结果", "发现失败: " + e.message, "完成");
     }
 
     bridge.showToast("探测完成！请把所有页面截图反馈。");

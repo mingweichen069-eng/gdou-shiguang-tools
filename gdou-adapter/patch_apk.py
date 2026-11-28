@@ -94,7 +94,7 @@ PROBE_URL_JW = "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/"
 PROBE_URL_XG = "https://xg.gdou.edu.cn/xsfw/sys/grzxapp/*default/index.do#/grzx"
 
 # 调试适配器集合（幂等清理时一并移除）
-EXTRA_ADAPTER_IDS = ("GDOU_WECOM", "GDOU_PROBE_JW", "GDOU_PROBE_XG")
+EXTRA_ADAPTER_IDS = ("GDOU_WECOM", "GDOU_OVERVIEW", "GDOU_PROBE_JW", "GDOU_PROBE_XG")
 
 def build_adapter(aid, name, script, url, desc):
     return b"".join([
