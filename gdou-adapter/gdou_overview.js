@@ -2,7 +2,7 @@
  * 广东海洋大学 · 学业概览（免导入查询）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.1
+ * @version 1.2
  *
  * 与「广海·企业微信网关同步」共用数据源，但只查询不导入：
  * 选择本适配器 → 登录网关（企业微信扫码）→ 点「执行导入」→
@@ -68,8 +68,7 @@ function whiteout() {
 }
 
 // ==================== 学业概览 ====================
-
-function buildAcademicOverview(items) {
+function buildAcademicData(items) {
     // 按学期+课程名+教学班去重（防止重名记录重复计分）
     const seen = new Set();
     const recs = [];
@@ -85,11 +84,6 @@ function buildAcademicOverview(items) {
         return isNaN(v) ? 0 : v;
     };
     const total = recs.reduce((s, r) => s + xf(r), 0);
-    const lines = [];
-
-    lines.push(`【学业概览】基于全部选课记录`);
-    lines.push(`课程 ${recs.length} 门 · 总学分 ${total.toFixed(1)}`);
-    lines.push("");
 
     // 按学期
     const termMap = new Map();
@@ -107,12 +101,6 @@ function buildAcademicOverview(items) {
         if (ya !== yb) return yb - ya;
         return (TERM_ORDER[a.xq] ?? 9) - (TERM_ORDER[b.xq] ?? 9);
     });
-    lines.push("▸ 各学期学分");
-    for (const t of terms) {
-        const term = TERM_MAP[t.xq] || ("学期" + t.xq);
-        lines.push(`  ${t.xn} ${term}：${t.credit.toFixed(1)} 分（${t.count} 门）`);
-    }
-    lines.push("");
 
     // 公选课模块（学校认定的模块归属在 kcgsmc 字段）
     const gx = recs.filter(r => {
@@ -120,40 +108,81 @@ function buildAcademicOverview(items) {
         return g && g !== "None" && g !== "无";
     });
     const gxTotal = gx.reduce((s, r) => s + xf(r), 0);
-    lines.push(`▸ 公选课（校公选模块）：${gx.length} 门 ${gxTotal.toFixed(1)} 分`);
     const modMap = new Map();
     for (const r of gx) {
         const m = String(r.kcgsmc).trim();
         modMap.set(m, (modMap.get(m) || 0) + xf(r));
     }
-    for (const [m, c] of [...modMap.entries()].sort((a, b) => b[1] - a[1])) {
-        lines.push(`  - ${m}：${c.toFixed(1)} 分`);
-    }
-    lines.push("");
 
-    // 限选 / 专业任选
     const xx = recs.filter(r => String(r.kcxzmc || "") === "限选");
     const zxrx = recs.filter(r => String(r.kcxzmc || "") === "专业任选");
-    lines.push(`▸ 限选课：${xx.length} 门 ${xx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`);
-    lines.push(`▸ 专业任选：${zxrx.length} 门 ${zxrx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`);
-    lines.push("");
-
-    // 创新实践类
     const cx = recs.filter(r => String(r.kclbmc || "") === "通识实践与创新训练");
-    lines.push(`▸ 创新实践类（通识实践与创新训练）：${cx.length} 门 ${cx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`);
-    lines.push("");
-    lines.push("接下来：毕业缺口 → 绩点 → 考试安排。");
+    const cxCredit = cx.reduce((s, r) => s + xf(r), 0);
 
+    const sections = [];
+
+    sections.push({
+        title: "各学期学分",
+        lines: terms.map(t =>
+            `${t.xn} ${TERM_MAP[t.xq] || ("学期" + t.xq)}：${t.credit.toFixed(1)} 分（${t.count} 门）`)
+    });
+
+    sections.push({
+        title: `公选课（校公选模块）：${gx.length} 门 ${gxTotal.toFixed(1)} 分`,
+        lines: [...modMap.entries()].sort((a, b) => b[1] - a[1])
+            .map(([m, c]) => `- ${m}：${c.toFixed(1)} 分`)
+    });
+
+    sections.push({
+        title: "限选 / 专业任选",
+        lines: [
+            `限选课：${xx.length} 门 ${xx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`,
+            `专业任选：${zxrx.length} 门 ${zxrx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`
+        ]
+    });
+
+    sections.push({
+        title: "创新实践类（通识实践与创新训练）",
+        lines: [`${cx.length} 门 ${cxCredit.toFixed(1)} 分`]
+    });
+
+    return {
+        savedAt: new Date().toLocaleString("zh-CN", { hour12: false }),
+        summary: [`课程 ${recs.length} 门 · 总学分 ${total.toFixed(1)}`],
+        sections
+    };
+}
+
+/** 结构化数据 → 弹窗文本分页 */
+function buildAcademicPages(data) {
+    const lines = [];
+    lines.push("【学业概览】基于全部选课记录");
+    lines.push(...data.summary);
+    lines.push("");
+    for (const s of data.sections) {
+        lines.push("▸ " + s.title);
+        lines.push(...s.lines);
+        lines.push("");
+    }
+    lines.push("数据已同步到「学业概览」页（主界面）。");
     const text = lines.join("\n");
     const pages = [];
     for (let i = 0; i < text.length; i += 500) pages.push(text.slice(i, i + 500));
     return pages;
 }
 
-/** 逐页弹出学业概览（选课记录统计；外部页面集成方案待原生界面实现后接入） */
+/** 保存报告到 App（原生今日课程界面「学业概览」展示）并逐页弹出 */
 async function showAcademicOverview(items, bridgeP, bridge) {
     try {
-        const pages = buildAcademicOverview(items);
+        const data = buildAcademicData(items);
+        try {
+            if (bridge && typeof bridge.saveAcademicReport === "function") {
+                await bridge.saveAcademicReport(JSON.stringify(data));
+            } else if (window.shiguangBridge && typeof window.shiguangBridge.saveAcademicReport === "function") {
+                await window.shiguangBridge.saveAcademicReport(JSON.stringify(data));
+            }
+        } catch (e) { /* 保存失败不阻断 */ }
+        const pages = buildAcademicPages(data);
         for (let i = 0; i < pages.length; i++) {
             const last = i === pages.length - 1;
             await bridgeP.showAlert(
