@@ -1,5 +1,5 @@
 /**
- * 广东海洋大学 · 学业信息探测（调试用）v0.2
+ * 广东海洋大学 · 学业信息探测（调试用）v0.3
  * @author GDou Student
  *
  * 用法：选择本调试适配器 → 在目标页面（教务系统课表/考试/成绩/创新分，
@@ -11,7 +11,7 @@
 
 const MAX_TEXT = 6000;   // 页面文本最多取 6000 字符
 const CHUNK = 1100;      // 每个弹窗显示的字符数
-const MAX_API = 3;       // 最多探测的数据接口数
+const MAX_API = 6;       // 最多探测的数据接口数
 
 /** 从页面文本中识别已知结构（综测排名等） */
 function parseOverview(text) {
@@ -33,7 +33,7 @@ function parseOverview(text) {
     return out.length ? out.join("\n") : "（本页未识别到已知结构，属正常，原始文本照样有价值）";
 }
 
-/** 收集页面发过的 .do 数据接口（排除静态资源） */
+/** 收集页面发过的 .do 数据接口（排除静态资源），数据接口排前 */
 function collectApiEndpoints() {
     try {
         const seen = new Set();
@@ -44,6 +44,12 @@ function collectApiEndpoints() {
             seen.add(u);
             if (/\.do(\?|$)/.test(u) && /query|check|get|cx|list/i.test(u)) out.push(u);
         }
+        // 个人中心数据接口优先（综测/学业等核心数据）
+        out.sort((a, b) => {
+            const pa = /personalCenter|queryStudent/i.test(a) ? 0 : 1;
+            const pb = /personalCenter|queryStudent/i.test(b) ? 0 : 1;
+            return pa - pb;
+        });
         return out.slice(0, MAX_API);
     } catch (e) {
         return [];
