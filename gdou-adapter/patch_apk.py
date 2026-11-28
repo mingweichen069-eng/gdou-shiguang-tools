@@ -6,7 +6,7 @@
      → 改写 classes.dex 的 JS_INTERCEPT_POST（文档创建时提前白屏字符页）
      → 重打包 APK（跳过旧签名）→ zipalign → apksigner 签名
 """
-import io, os, shutil, struct, zipfile, subprocess
+import io, os, shutil, struct, zipfile, subprocess, hashlib, zlib
 
 WORK = r"C:/Users/Lenovo/gdou-adapter/work"
 SRC_APK = r"D:/DestTop/拾光课程表/拾光课程表-新手机用(arm64).apk"
@@ -319,7 +319,12 @@ def patch_dex_string(dex: bytes) -> bytes:
     out = bytearray(dex)
     out[pstart:s0] = new_pref
     out[s0:e] = padded
-    print(f"      JS_INTERCEPT_POST 已替换: 新脚本 {len(new_b)} 字节 + {old_len - len(new_b)} 空格填充")
+    # 重算 dex 头部 SHA-1 签名（offset 12-31，对 offset 32 起全部字节）
+    # 与 Adler32 校验和（offset 8-11，对 offset 12 起全部字节）。
+    # 不重算的话系统 dex 校验不过，App 启动即闪退。
+    out[12:32] = hashlib.sha1(bytes(out[32:])).digest()
+    struct.pack_into("<I", out, 8, zlib.adler32(bytes(out[12:])) & 0xFFFFFFFF)
+    print(f"      JS_INTERCEPT_POST 已替换: 新脚本 {len(new_b)} 字节 + {old_len - len(new_b)} 空格填充（dex 头校验已重算）")
     return bytes(out)
 
 REPLACEMENT_JS = os.path.join(WORK, "js_intercept_replacement.js")
