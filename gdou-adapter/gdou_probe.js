@@ -1,5 +1,5 @@
 /**
- * 广东海洋大学 · 学业信息探测（调试用）v0.4
+ * 广东海洋大学 · 学业信息探测（调试用）v0.5
  * @author GDou Student
  *
  * 用法：选择本调试适配器 → 在目标页面（教务系统课表/考试/成绩/创新分，
@@ -13,7 +13,16 @@
 const PAGE_CHARS = 2600;  // 每页字符数（页面可滚动，不会被截断）
 const MAX_API = 6;        // 最多探测的数据接口数
 
-/** 遮盖原页面并创建全屏查看器 */
+/** 禁用页面上的白屏遮蔽样式（调试时需要看到原始内容） */
+function disableWhiteoutStyles() {
+    try {
+        document.querySelectorAll("style").forEach(s => {
+            if (/color:\s*transparent/i.test(s.textContent || "")) s.disabled = true;
+        });
+    } catch (e) {}
+}
+
+/** 遮盖原页面并创建全屏查看器（文字带 !important，防被白屏样式遮蔽） */
 function ensureOverlay() {
     let o = document.getElementById("po_overlay");
     if (o) return o;
@@ -22,25 +31,30 @@ function ensureOverlay() {
     o.id = "po_overlay";
     o.style.cssText =
         "position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;" +
-        "background:#fff;color:#111;display:flex;flex-direction:column;";
+        "background:#fff !important;color:#111 !important;" +
+        "display:flex;flex-direction:column;";
     const head = document.createElement("div");
     head.id = "po_head";
     head.style.cssText =
         "flex:0 0 auto;padding:10px 12px;font:700 14px/1.4 sans-serif;" +
-        "border-bottom:1px solid #bbb;background:#f2f2f2;word-break:break-all;";
+        "color:#111 !important;background:#f2f2f2 !important;" +
+        "border-bottom:1px solid #bbb;word-break:break-all;";
     const body = document.createElement("pre");
     body.id = "po_body";
     body.style.cssText =
         "flex:1 1 auto;overflow:auto;margin:0;padding:10px 12px;" +
         "white-space:pre-wrap;word-break:break-all;" +
-        "font:12px/1.5 Menlo,Consolas,monospace;color:#111;";
+        "font:12px/1.5 Menlo,Consolas,monospace;" +
+        "color:#111 !important;background:#fff !important;";
     const foot = document.createElement("div");
     foot.style.cssText =
         "flex:0 0 auto;padding:10px 12px;border-top:1px solid #bbb;" +
-        "background:#f2f2f2;text-align:center;";
+        "background:#f2f2f2 !important;text-align:center;";
     const btn = document.createElement("button");
     btn.id = "po_btn";
-    btn.style.cssText = "font-size:15px;padding:10px 30px;";
+    btn.style.cssText =
+        "font-size:15px;padding:10px 30px;" +
+        "color:#111 !important;background:#fafafa !important;";
     btn.textContent = "下一页";
     foot.appendChild(btn);
     o.appendChild(head);
@@ -151,6 +165,9 @@ async function probeApis() {
 async function run() {
     const bridge = window.shiguangBridge;
     if (!bridge || !window.shiguangBridgePromise) return;
+
+    // 调试模式：解除白屏遮蔽，保证探测内容可见
+    disableWhiteoutStyles();
 
     let text = "";
     try { text = ((document.body && document.body.innerText) || "").trim(); } catch (e) {}

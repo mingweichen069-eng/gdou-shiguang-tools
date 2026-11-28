@@ -87,11 +87,10 @@ IMPORT_URL = ("https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkmd
               "?doType=query&gnmkdm=N255010&xnm=&xqm=&kzlx=ck"
               "&queryModel.showCount=1000&queryModel.sortName=xnmc")
 
-PROBE_URL_JW = ("https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkmdcxIndex.html"
-                "?doType=query&gnmkdm=N255010&xnm=&xqm=&kzlx=ck"
-                "&queryModel.showCount=1000&queryModel.sortName=xnmc")
+PROBE_URL_JW = "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/"
 # 说明：校外直连 jw.gdou.edu.cn 不通，必须走 wfw.gdou.edu.cn 网关；
-# 起点用已验证可用的选课记录查询页（教务系统手机版内，登录后可切换考试/成绩/创新分 Tab）。
+# 选课记录页数据已采集过，教务探测起点改为 jw 主页（登录后应有功能菜单，
+# 可切换到考试查询/成绩查询/创新分页面后再点执行导入）。
 PROBE_URL_XG = "https://xg.gdou.edu.cn/xsfw/sys/grzxapp/*default/index.do#/grzx"
 
 # 调试适配器集合（幂等清理时一并移除）
