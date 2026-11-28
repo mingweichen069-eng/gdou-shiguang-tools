@@ -2,7 +2,7 @@
  * 广东海洋大学 · 企业微信网关同步（选课记录版）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.1
+ * @version 1.2
  *
  * 与官方 GDOU_01（直连教务 PC 接口）互补：
  *   本适配器走学校 WebVPN 网关（wfw.gdou.edu.cn）读取「选课记录」接口，
@@ -25,6 +25,21 @@ const GATEWAY_JSON_PATH =
 // 开学日期查询接口（网关路径），用于把第 1 周日期写入课表配置。
 const GATEWAY_WEEK_PATH =
     "/https://jw.gdou.edu.cn/kbcx/xskbcxZccx_cxZcByXnxq.html?gnmkdm=N2154";
+
+// 学生选课学分及退课情况查询页（网关路径）：含毕业要求学分、创新创业要求学分、已获得学分
+const GATEWAY_CREDIT_PATH =
+    "/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkxfhtqkIndex.html" +
+    "?gnmkdm=N255076&layout=default&hasHeader=true";
+
+// 考试查询页（手机版，服务端渲染，含考试时间/地点）
+const GATEWAY_EXAM_PATH =
+    "/https://jw.gdou.edu.cn/pkmdgl/ksmdglMobile_cxKsmdglIndex.html?hasHeader=true";
+
+// 成绩查询页（手机版）候选路径，逐个尝试，验证特征词「成绩」
+const GATEWAY_GRADE_PATHS = [
+    "/https://jw.gdou.edu.cn/pkmdgl/cjmdglMobile_cxCjmdglIndex.html?hasHeader=true",
+    "/https://jw.gdou.edu.cn/pkmdgl/cjmdglMobile_cxXscjmdglIndex.html?hasHeader=true"
+];
 
 // 全校统一作息时间（1-10 节），与官方 GDOU_01 适配器一致（湛江主校区）
 const TimeSlots = [
@@ -274,6 +289,81 @@ function groupSemesters(items) {
 
 // ==================== 学业概览 ====================
 
+/** 抓取网关页面并把 HTML 转成纯文本（失败返回 null） */
+async function fetchPageText(path) {
+    try {
+        const resp = await fetch(path, { credentials: "include" });
+        if (!resp.ok) return null;
+        let html = await resp.text();
+        html = html.replace(/<script[\s\S]*?<\/script>/gi, " ")
+                   .replace(/<style[\s\S]*?<\/style>/gi, " ")
+                   .replace(/<[^>]+>/g, "\n")
+                   .replace(/&nbsp;/g, " ");
+        const text = html.split("\n").map(s => s.trim())
+                         .filter(Boolean).join("\n");
+        return text.length > 50 ? text : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/** 解析学分及退课情况页文本 → 毕业要求/已获得学分 */
+function parseCreditSummary(text) {
+    const t = String(text || "").replace(/\s+/g, "");
+    const req = t.match(/最低修读要求学分是(\d+(?:\.\d+)?)分/);
+    const inno = t.match(/创新创业实践学分(\d+(?:\.\d+)?)分/);
+    const got = t.match(/已获得(\d+(?:\.\d+)?)学分/);
+    const sel = t.match(/共选修了(\d+(?:\.\d+)?)学分/);
+    if (!req && !got) return null;
+    return {
+        required: req ? parseFloat(req[1]) : null,
+        innovationRequired: inno ? parseFloat(inno[1]) : null,
+        earned: got ? parseFloat(got[1]) : null,
+        selected: sel ? parseFloat(sel[1]) : null
+    };
+}
+
+/** 解析考试查询页文本 → [{name, time, loc}]（过滤无安排的） */
+function parseExamList(text) {
+    const lines = String(text || "").split("\n").map(s => s.trim());
+    const exams = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (/^考试时间：/.test(lines[i]) && lines[i].indexOf("无") === -1) {
+            const time = lines[i].slice(5).trim();
+            const loc = String(lines[i + 1] || "").replace(/^考试地点：/, "").trim();
+            let name = "";
+            for (let j = i - 1; j >= 0; j--) {
+                const s = lines[j];
+                if (s && !/^考试(时间|地点)：/.test(s)) { name = s; break; }
+            }
+            exams.push({ name, time, loc: loc === "无" ? "" : loc });
+        }
+    }
+    exams.sort((a, b) => a.time.localeCompare(b.time));
+    return exams;
+}
+
+/** 解析成绩页文本 → 加权绩点统计（成绩：x → 学分：x → 绩点：x 三连行） */
+function parseGradeStats(text) {
+    const lines = String(text || "").split("\n").map(s => s.trim());
+    let credits = 0, points = 0, fail = 0, n = 0;
+    for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].match(/^成绩：([\d.]+)$/);
+        if (!m) continue;
+        const score = parseFloat(m[1]);
+        const cr = parseFloat(String(lines[i + 1] || "").replace("学分：", ""));
+        const gp = parseFloat(String(lines[i + 2] || "").replace("绩点：", ""));
+        if (!isNaN(cr) && cr > 0 && !isNaN(gp)) {
+            credits += cr;
+            points += gp * cr;
+            n++;
+            if (score < 60) fail++;
+        }
+    }
+    if (!credits) return null;
+    return { gpa: points / credits, credits, fail, count: n };
+}
+
 /**
  * 从选课记录聚合学业信息（不读取任何个人身份字段）：
  * 总学分、按学期学分、公选课模块明细、限选/专业任选学分、创新实践类学分。
@@ -360,10 +450,73 @@ function buildAcademicOverview(items) {
     return pages;
 }
 
-/** 逐页弹出学业概览 */
-async function showAcademicOverview(items, bridgeP) {
+/** 逐页弹出学业概览（选课记录统计 + 毕业缺口 + 绩点 + 考试安排） */
+async function showAcademicOverview(items, bridgeP, bridge) {
+    const pages = buildAcademicOverview(items);
+    const push = (text) => {
+        for (let i = 0; i < text.length; i += 500) pages.push(text.slice(i, i + 500));
+    };
+
+    // 并发抓取：学分及退课情况页（毕业要求）、考试页、成绩页
+    bridge && bridge.showToast("正在统计毕业缺口 / 绩点 / 考试安排…");
+    const [creditText, examText, gradeText] = await Promise.all([
+        fetchPageText(GATEWAY_CREDIT_PATH),
+        fetchPageText(GATEWAY_EXAM_PATH),
+        (async () => {
+            for (const p of GATEWAY_GRADE_PATHS) {
+                const t = await fetchPageText(p);
+                if (t && /成绩/.test(t)) return t;
+            }
+            return null;
+        })()
+    ]);
+
+    // 毕业缺口（官方学分页优先，创新类已修按选课记录统计）
+    const credit = creditText ? parseCreditSummary(creditText) : null;
+    if (credit) {
+        const cx = items.filter(r => String(r.kclbmc || "") === "通识实践与创新训练");
+        const cxGot = cx.reduce((s, r) => {
+            const v = parseFloat(r.xf);
+            return s + (isNaN(v) ? 0 : v);
+        }, 0);
+        const L = ["【毕业进度】（教务学分页）"];
+        if (credit.required != null && credit.earned != null) {
+            const gap = Math.max(0, credit.required - credit.earned);
+            L.push(`毕业要求 ${credit.required} 分 · 已获得 ${credit.earned} 分`,
+                   `→ 还差 ${gap.toFixed(1)} 分即可达到毕业要求`);
+        }
+        if (credit.selected != null) L.push(`已选修（含在读）${credit.selected} 分`);
+        if (credit.innovationRequired != null) {
+            const igap = Math.max(0, credit.innovationRequired - cxGot);
+            L.push(``,
+                   `创新创业要求 ${credit.innovationRequired} 分 · 创新类已修 ${cxGot.toFixed(1)} 分`,
+                   igap > 0 ? `→ 还差 ${igap.toFixed(1)} 分` : `→ 已达标 ✓`);
+        }
+        push(L.join("\n"));
+    }
+
+    // 绩点
+    const grade = gradeText ? parseGradeStats(gradeText) : null;
+    if (grade) {
+        push(`【加权绩点】\n` +
+             `按 ${grade.count} 门有成绩课程、共 ${grade.credits.toFixed(1)} 学分计算：\n` +
+             `平均绩点 ${grade.gpa.toFixed(2)}` +
+             (grade.fail ? `\n不及格 ${grade.fail} 门（建议尽快重修）` : `\n暂无不及格课程 ✓`));
+    }
+
+    // 考试安排
+    const exams = examText ? parseExamList(examText) : null;
+    if (exams && exams.length) {
+        push(`【考试安排】（教务考试查询）`);
+        push(exams.map(e =>
+            `• ${e.name}\n  时间：${e.time}${e.loc ? `\n  地点：${e.loc}` : ""}`
+        ).join("\n"));
+    } else if (examText) {
+        push(`【考试安排】当前学期暂无已安排的考试。`);
+    }
+
+    // 逐页弹出（每页 ≤500 字符，避免原生弹窗截断）
     try {
-        const pages = buildAcademicOverview(items);
         for (let i = 0; i < pages.length; i++) {
             const last = i === pages.length - 1;
             await bridgeP.showAlert(
@@ -401,8 +554,8 @@ async function runImportFlow() {
     // 1.2 白屏：登录完成且已取到数据，把页面上显示的原始字符全部替换为空白
     whiteout();
 
-    // 1.3 学业概览（公选/限选/创新/各学期学分统计）
-    await showAcademicOverview(items, bridgeP);
+    // 1.3 学业概览（学分/公选/限选/创新 + 毕业缺口 + 绩点 + 考试安排）
+    await showAcademicOverview(items, bridgeP, bridge);
 
     // 1.4 确认窗：确认 = 继续导入，取消 = 退回前一页
     let confirmed = 0;
