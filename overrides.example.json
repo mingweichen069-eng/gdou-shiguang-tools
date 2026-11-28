@@ -1,0 +1,36 @@
+{
+  "_说明": "人工纠错补丁。序号与 preview.csv 的『序号』一致（1-based）。改完保存为 overrides.json，运行时加 --overrides overrides.json 即可，无需重新解析 PDF。只写需要改的键；如需整体替换作息，再加 timeSlots 数组。",
+
+  "config": {
+    "semesterStartDate": "2026-08-31",
+    "semesterTotalWeeks": 20
+  },
+
+  "set": {
+    "2": {
+      "teacher": "陈骁(示例修改)",
+      "weeks": [1, 2, 3]
+    }
+  },
+
+  "drop": [],
+
+  "add": [
+    {
+      "_说明": "用于补录 PDF『其他课程』里没有星期/节次的课程，day/startSection/endSection 必须人工确认",
+      "name": "创新创业基础教育",
+      "teacher": "蔡静俏",
+      "position": "",
+      "day": 6,
+      "startSection": 9,
+      "endSection": 10,
+      "weeks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+      "isCustomTime": false,
+      "customStartTime": null,
+      "customEndTime": null,
+      "color": null,
+      "remark": null,
+      "credit": null
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+# 个人数据与生成产物
+输出/
+output/
+依赖检测报告.txt
+访问地址.txt
+
+# 第三方与构建二进制
+手机软件/
+*.apk
+*.idsig
+*.aab
+build/
+.gradle/
+local.properties
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 系统文件
+Thumbs.db
+.DS_Store

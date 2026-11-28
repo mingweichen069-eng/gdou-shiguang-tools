@@ -1,0 +1,377 @@
+/**
+ * 广东海洋大学 · 企业微信网关同步（选课记录版）
+ * @date 2026-11-28
+ * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
+ * @version 1.0
+ *
+ * 与官方 GDOU_01（直连教务 PC 接口）互补：
+ *   本适配器走学校 WebVPN 网关（wfw.gdou.edu.cn）读取「选课记录」接口，
+ *   数据源为手机端可用的 xkmdcx 接口，时间信息在 sksj 字段中（一门课多个时段用分号分隔）。
+ *
+ * 使用前提：在当前页面完成统一身份认证登录（支持企业微信扫码），然后点击 App 底部
+ * 「执行导入」按钮运行本脚本。脚本不读取、不保存任何学号/姓名/证件号等个人身份字段。
+ */
+
+(function () {
+
+// ==================== 常量 ====================
+
+// 选课记录接口（网关路径）。xnm/xqm 留空 = 返回全部学期的选课记录。
+const GATEWAY_JSON_PATH =
+    "/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkmdcxIndex.html" +
+    "?doType=query&gnmkdm=N255010&xnm=&xqm=&kzlx=ck" +
+    "&queryModel.showCount=1000&queryModel.sortName=xnmc";
+
+// 开学日期查询接口（网关路径），用于把第 1 周日期写入课表配置。
+const GATEWAY_WEEK_PATH =
+    "/https://jw.gdou.edu.cn/kbcx/xskbcxZccx_cxZcByXnxq.html?gnmkdm=N2154";
+
+// 全校统一作息时间（1-10 节），与官方 GDOU_01 适配器一致（湛江主校区）
+const TimeSlots = [
+    { number: 1, startTime: "08:10", endTime: "08:55" },
+    { number: 2, startTime: "09:00", endTime: "09:45" },
+    { number: 3, startTime: "10:15", endTime: "11:00" },
+    { number: 4, startTime: "11:05", endTime: "11:50" },
+    { number: 5, startTime: "14:30", endTime: "15:15" },
+    { number: 6, startTime: "15:20", endTime: "16:05" },
+    { number: 7, startTime: "16:30", endTime: "17:15" },
+    { number: 8, startTime: "17:20", endTime: "18:05" },
+    { number: 9, startTime: "19:30", endTime: "20:15" },
+    { number: 10, startTime: "20:25", endTime: "21:10" }
+];
+
+// 阳江校区教学楼错峰作息（1-10 节），与官方 GDOUYJ_01 适配器一致
+const TimeSlotsYangjiang = [
+    { number: 1, startTime: "08:10", endTime: "08:55" },
+    { number: 2, startTime: "09:05", endTime: "09:50" },
+    { number: 3, startTime: "10:20", endTime: "11:05" },
+    { number: 4, startTime: "11:15", endTime: "12:00" },
+    { number: 5, startTime: "14:30", endTime: "15:15" },
+    { number: 6, startTime: "15:20", endTime: "16:05" },
+    { number: 7, startTime: "16:20", endTime: "17:05" },
+    { number: 8, startTime: "17:10", endTime: "17:55" },
+    { number: 9, startTime: "19:30", endTime: "20:15" },
+    { number: 10, startTime: "20:25", endTime: "21:10" }
+];
+
+const DAY_MAP = { "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7 };
+const TERM_MAP = { "3": "第1学期", "12": "第2学期", "16": "第3学期" };
+const TERM_ORDER = { "3": 0, "12": 1, "16": 2 };
+
+// ==================== 解析函数 ====================
+
+/**
+ * 展开周次字符串："2-4周(双),7周,10-12周(单)" → [2,4,7,10,12]
+ * (单) 保留奇数周，(双) 保留偶数周，全角逗号兼容
+ */
+function parseWeeks(weekStr) {
+    if (!weekStr) return [];
+    const groups = String(weekStr).replace(/，/g, ",").split(",");
+    const weeks = [];
+    for (const raw of groups) {
+        const item = raw.trim();
+        if (!item) continue;
+        const rangeMatch = item.match(/(\d+)\s*-\s*(\d+)/);
+        const singleMatch = item.match(/^(\d+)/);
+        let start = 0, end = 0, matched = false;
+        if (rangeMatch) {
+            start = Number(rangeMatch[1]);
+            end = Number(rangeMatch[2]);
+            matched = true;
+        } else if (singleMatch) {
+            start = end = Number(singleMatch[1]);
+            matched = true;
+        }
+        if (!matched) continue;
+        const oddOnly = item.indexOf("(单)") !== -1;
+        const evenOnly = item.indexOf("(双)") !== -1;
+        for (let w = start; w <= end; w++) {
+            if (oddOnly && w % 2 === 0) continue;
+            if (evenOnly && w % 2 !== 0) continue;
+            if (w >= 1 && w <= 30) weeks.push(w);
+        }
+    }
+    return [...new Set(weeks)].sort((a, b) => a - b);
+}
+
+/**
+ * 解析 sksj："星期二第9-10节{8周};星期六第3-4节{2-4周(双)}"
+ * 返回 [{day, startSection, endSection, weeks}]；地点由 jxdd 按分号对齐
+ */
+function parseSksj(sksj) {
+    const slots = [];
+    if (!sksj) return slots;
+    for (const seg of String(sksj).split(";")) {
+        const m = seg.trim().match(/星期([一二三四五六日])\s*第\s*(\d+)\s*(?:-\s*(\d+))?\s*节\s*\{([^}]*)\}/);
+        if (!m) continue;
+        const day = DAY_MAP[m[1]];
+        if (!day) continue;
+        const start = Number(m[2]);
+        const end = m[3] ? Number(m[3]) : start;
+        const weeks = parseWeeks(m[4]);
+        if (start < 1 || end < start || weeks.length === 0) continue;
+        slots.push({ day, startSection: start, endSection: end, weeks });
+    }
+    return slots;
+}
+
+/**
+ * 从选课记录构造拾光课程数组。
+ * 返回 { courses, skippedEmpty, dropped }
+ */
+function buildCourses(items, xnmc, xqm) {
+    const courses = [];
+    const seen = new Set();
+    let skippedEmpty = 0;
+    const dropped = [];
+
+    for (const raw of items) {
+        const name = String(raw.kcmc || "").trim();
+        if (!name) continue;
+        // 只筛选所选学期的记录（xnm + xqm 双保险）
+        if (xnmc && String(raw.xnmc || "") !== xnmc) continue;
+        if (xqm && String(raw.xqm || "") !== xqm) continue;
+
+        const slots = parseSksj(raw.sksj);
+        if (slots.length === 0) {
+            skippedEmpty++;
+            continue;
+        }
+
+        const locations = String(raw.jxdd || "").split(";").map(s => s.trim());
+        const teacher = String(raw.jsmc || "").trim();
+        const credit = parseFloat(raw.xf);
+
+        slots.forEach((slot, idx) => {
+            const position = locations[idx] || locations[0] || "";
+            const key = [name, slot.day, slot.startSection, slot.endSection,
+                         slot.weeks.join(","), position].join("|");
+            if (seen.has(key)) return;
+            seen.add(key);
+            const course = {
+                name: name,
+                teacher: teacher,
+                position: position,
+                day: slot.day,
+                startSection: slot.startSection,
+                endSection: slot.endSection,
+                weeks: slot.weeks
+            };
+            if (!isNaN(credit) && credit > 0) course.credit = credit;
+            courses.push(course);
+        });
+    }
+    return { courses, skippedEmpty, dropped };
+}
+
+// ==================== 数据获取 ====================
+
+/** 依次尝试：当前页面文本 → 网关相对路径 fetch → 双斜杠变体。全部失败返回 null。 */
+async function obtainJson() {
+    try {
+        const text = document.body && document.body.innerText;
+        if (text) {
+            const j = JSON.parse(text);
+            if (j && Array.isArray(j.items)) return j;
+        }
+    } catch (e) { /* 当前页不是 JSON，继续尝试 fetch */ }
+
+    const paths = [GATEWAY_JSON_PATH,
+                   GATEWAY_JSON_PATH.replace("jw.gdou.edu.cn/xkcx", "jw.gdou.edu.cn//xkcx")];
+    for (const p of paths) {
+        try {
+            const resp = await fetch(p, { credentials: "include" });
+            if (!resp.ok) continue;
+            const j = JSON.parse(await resp.text());
+            if (j && Array.isArray(j.items)) return j;
+        } catch (e) { /* 下一个 */ }
+    }
+    return null;
+}
+
+/**
+ * 把各种日期写法（2026/8/31、2026.8.31、2026年8月31日、2026-08-31 等）
+ * 统一为 App 要求的 ISO 格式 "2026-08-31"；无法识别返回 null。
+ * 关键：App 课表页会直接 LocalDate.parse 该字符串，格式不合规会闪退！
+ */
+function normalizeStartDate(value) {
+    const m = String(value || "").match(/(\d{4})[-\/.年](\d{1,2})[-\/.月](\d{1,2})/);
+    if (!m) return null;
+    return m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+}
+
+/**
+ * 查询指定学期周次安排，取第 1 周日期作开学日期（失败返回 null，不影响主流程）
+ */
+async function fetchSemesterInfo(xnm, xqm) {
+    const body = `xnm=${encodeURIComponent(xnm)}&xqm=${encodeURIComponent(xqm)}`;
+    try {
+        const resp = await fetch(GATEWAY_WEEK_PATH, {
+            method: "POST",
+            headers: {
+                "accept": "application/json, text/javascript, */*; q=0.01",
+                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+                "x-requested-with": "XMLHttpRequest"
+            },
+            body,
+            credentials: "include"
+        });
+        if (!resp.ok) return null;
+        const weeks = await resp.json();
+        if (!Array.isArray(weeks) || weeks.length === 0) return null;
+        const firstWeek = weeks.find(w => w && (String(w.zs) === "1" || String(w.zsmc) === "1")) || weeks[0];
+        let startDate = null;
+        if (firstWeek && typeof firstWeek === "object") {
+            for (const f of ["zrq", "zcrq", "rq", "ksrq"]) {
+                startDate = normalizeStartDate(firstWeek[f]);
+                if (startDate) break;
+            }
+        } else if (firstWeek != null) {
+            startDate = normalizeStartDate(firstWeek);
+        }
+        // 终极防线：只允许严格的 ISO 格式进入课表配置
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate || "")) startDate = null;
+        return { startDate, totalWeeks: weeks.length };
+    } catch (e) {
+        return null;
+    }
+}
+
+// ==================== 交互 ====================
+
+/** 按学期分组并排序（新学期在前），返回 [{key, label, count}] */
+function groupSemesters(items) {
+    const map = new Map();
+    for (const it of items) {
+        const xnmc = String(it.xnmc || it.xnm || "未知学年");
+        const xqm = String(it.xqm || "");
+        const key = xnmc + "|" + xqm;
+        if (!map.has(key)) map.set(key, { xnmc, xqm, count: 0 });
+        map.get(key).count++;
+    }
+    const list = [...map.values()];
+    list.sort((a, b) => {
+        const ya = parseInt(a.xnmc, 10) || 0, yb = parseInt(b.xnmc, 10) || 0;
+        if (ya !== yb) return yb - ya;
+        return (TERM_ORDER[a.xqm] ?? 9) - (TERM_ORDER[b.xqm] ?? 9);
+    });
+    for (const g of list) {
+        const term = TERM_MAP[g.xqm] || ("学期代码" + (g.xqm || "?"));
+        g.label = `${g.xnmc}学年 ${term}（${g.count}条）`;
+    }
+    return list;
+}
+
+// ==================== 主流程 ====================
+
+async function runImportFlow() {
+    const bridge = window.shiguangBridge;
+    const bridgeP = window.shiguangBridgePromise;
+    if (!bridge || !bridgeP) return;
+
+    // 1. 获取选课记录 JSON
+    bridge.showToast("正在读取选课记录…");
+    const data = await obtainJson();
+    if (!data) {
+        await bridgeP.showAlert(
+            "未获取到课表数据",
+            "当前页面没有选课记录 JSON，接口请求也失败了。\n\n" +
+            "请先在本页面完成统一身份认证登录（可用企业微信扫码），" +
+            "登录成功后页面会显示课表数据，再点击底部「执行导入」。",
+            "我知道了"
+        );
+        return;
+    }
+    const items = data.items;
+    bridge.showToast(`已读取 ${items.length} 条选课记录`);
+
+    // 1.5 选择校区作息（阳江校区使用错峰作息）
+    let activeTimeSlots = TimeSlots;
+    try {
+        const campusIdx = await bridgeP.showSingleSelection(
+            "选择校区作息",
+            JSON.stringify(["湛江主校区（默认作息）", "阳江校区（错峰作息）"]),
+            0
+        );
+        if (campusIdx === 1) {
+            activeTimeSlots = TimeSlotsYangjiang;
+            bridge.showToast("已选择阳江校区错峰作息。");
+        }
+    } catch (e) { /* 弹窗失败时按主校区处理 */ }
+
+    // 2. 选择学期（默认最新学期）
+    const semesters = groupSemesters(items);
+    const semIndex = await bridgeP.showSingleSelection(
+        "选择要导入的学期",
+        JSON.stringify(semesters.map(g => g.label)),
+        0
+    );
+    if (semIndex === null || semIndex === -1) {
+        bridge.showToast("未选择学期，导入已取消。");
+        return;
+    }
+    const chosen = semesters[semIndex];
+
+    // 3. 解析课程
+    const { courses, skippedEmpty } = buildCourses(items, chosen.xnmc, chosen.xqm);
+    if (courses.length === 0) {
+        await bridgeP.showAlert("没有可导入的课程",
+            `所选学期「${chosen.label}」的记录都没有上课时间（sksj 为空）。`,
+            "我知道了");
+        return;
+    }
+
+    // 4. 确认导入
+    const confirmed = await bridgeP.showAlert(
+        "确认导入",
+        `学期：${chosen.label}\n` +
+        `课程条目：${courses.length} 个时间段\n` +
+        (skippedEmpty > 0 ? `无固定时间的环节：${skippedEmpty} 条（不进课表）\n` : "") +
+        `\n将覆盖写入当前所选课表，是否继续？`,
+        "确认导入"
+    );
+    if (!confirmed) {
+        bridge.showToast("用户取消了导入。");
+        return;
+    }
+
+    // 5. 查询开学日期（失败不影响导入）
+    const semInfo = await fetchSemesterInfo(String(chosen.xnmc).split("-")[0], chosen.xqm);
+    const maxWeek = courses.reduce((m, c) => Math.max(m, ...c.weeks), 0);
+    const config = {
+        semesterStartDate: semInfo ? semInfo.startDate : null,
+        semesterTotalWeeks: Math.max(maxWeek, semInfo ? semInfo.totalWeeks : 20)
+    };
+
+    // 6. 保存课程
+    try {
+        const ok = await bridgeP.saveImportedCourses(JSON.stringify(courses));
+        if (ok !== true) {
+            bridge.showToast("课程保存未成功，请查看日志。");
+            return;
+        }
+    } catch (error) {
+        bridge.showToast("课程保存失败: " + error.message);
+        return;
+    }
+
+    // 7. 保存课表配置与作息
+    try {
+        await bridgeP.saveCourseConfig(JSON.stringify(config));
+        let msg = `课表配置已更新！总周数：${config.semesterTotalWeeks}周。`;
+        if (config.semesterStartDate) msg += ` 开学日期：${config.semesterStartDate}`;
+        bridge.showToast(msg);
+    } catch (error) {
+        bridge.showToast("课表配置保存失败: " + error.message);
+    }
+    try {
+        await bridgeP.savePresetTimeSlots(JSON.stringify(activeTimeSlots));
+    } catch (error) { /* 作息导入失败不阻断 */ }
+
+    bridge.showToast(`导入完成！共 ${courses.length} 个时间段，可回到课表查看。`);
+    bridge.notifyTaskCompletion();
+}
+
+runImportFlow();
+
+})();

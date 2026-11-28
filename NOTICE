@@ -1,0 +1,9 @@
+广海拾光工具箱（GDOU ShiGuang Tools）
+Copyright 2026 mingweichen069-eng
+
+本产品借用「拾光课程表 ShiGuangSchedule」（https://github.com/ShiGuangSchedule/shiguangschedule，
+Apache-2.0 License）的课表数据格式与导入模型，特此声明与致谢。
+
+gdou-adapter/gdou_wecom.js 的解析思路与作息数据参考拾光课程表官方离线学校仓库中的社区适配器：
+  - GDOU_01「广东海洋大学教务」 作者 Mccurtain
+  - GDOUYJ「广东海洋大学阳江校区教务」 作者 Yihe-ng
