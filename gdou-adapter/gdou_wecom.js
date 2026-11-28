@@ -1,8 +1,8 @@
 /**
  * 广东海洋大学 · 企业微信网关同步（选课记录版）
- * @date 2026-11-28
+ * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.0
+ * @version 1.1
  *
  * 与官方 GDOU_01（直连教务 PC 接口）互补：
  *   本适配器走学校 WebVPN 网关（wfw.gdou.edu.cn）读取「选课记录」接口，
@@ -272,6 +272,109 @@ function groupSemesters(items) {
     return list;
 }
 
+// ==================== 学业概览 ====================
+
+/**
+ * 从选课记录聚合学业信息（不读取任何个人身份字段）：
+ * 总学分、按学期学分、公选课模块明细、限选/专业任选学分、创新实践类学分。
+ * 返回多页文本（每页 ≤500 字符，适配原生弹窗容量）。
+ */
+function buildAcademicOverview(items) {
+    // 按学期+课程名+教学班去重（防止重名记录重复计分）
+    const seen = new Set();
+    const recs = [];
+    for (const it of items) {
+        const key = [it.xnmc, it.xqm, it.kcmc, it.jxb_id || it.jxbmc].join("|");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        recs.push(it);
+    }
+
+    const xf = r => {
+        const v = parseFloat(r.xf);
+        return isNaN(v) ? 0 : v;
+    };
+    const total = recs.reduce((s, r) => s + xf(r), 0);
+    const lines = [];
+
+    lines.push(`【学业概览】基于全部选课记录`);
+    lines.push(`课程 ${recs.length} 门 · 总学分 ${total.toFixed(1)}`);
+    lines.push("");
+
+    // 按学期
+    const termMap = new Map();
+    for (const r of recs) {
+        const xn = String(r.xnmc || "未知学年");
+        const xq = String(r.xqm || "");
+        const k = xn + "|" + xq;
+        if (!termMap.has(k)) termMap.set(k, { xn, xq, credit: 0, count: 0 });
+        const g = termMap.get(k);
+        g.credit += xf(r);
+        g.count++;
+    }
+    const terms = [...termMap.values()].sort((a, b) => {
+        const ya = parseInt(a.xn, 10) || 0, yb = parseInt(b.xn, 10) || 0;
+        if (ya !== yb) return yb - ya;
+        return (TERM_ORDER[a.xq] ?? 9) - (TERM_ORDER[b.xq] ?? 9);
+    });
+    lines.push("▸ 各学期学分");
+    for (const t of terms) {
+        const term = TERM_MAP[t.xq] || ("学期" + t.xq);
+        lines.push(`  ${t.xn} ${term}：${t.credit.toFixed(1)} 分（${t.count} 门）`);
+    }
+    lines.push("");
+
+    // 公选课模块（学校认定的模块归属在 kcgsmc 字段）
+    const gx = recs.filter(r => {
+        const g = String(r.kcgsmc || "").trim();
+        return g && g !== "None" && g !== "无";
+    });
+    const gxTotal = gx.reduce((s, r) => s + xf(r), 0);
+    lines.push(`▸ 公选课（校公选模块）：${gx.length} 门 ${gxTotal.toFixed(1)} 分`);
+    const modMap = new Map();
+    for (const r of gx) {
+        const m = String(r.kcgsmc).trim();
+        modMap.set(m, (modMap.get(m) || 0) + xf(r));
+    }
+    for (const [m, c] of [...modMap.entries()].sort((a, b) => b[1] - a[1])) {
+        lines.push(`  - ${m}：${c.toFixed(1)} 分`);
+    }
+    lines.push("");
+
+    // 限选 / 专业任选
+    const xx = recs.filter(r => String(r.kcxzmc || "") === "限选");
+    const zxrx = recs.filter(r => String(r.kcxzmc || "") === "专业任选");
+    lines.push(`▸ 限选课：${xx.length} 门 ${xx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`);
+    lines.push(`▸ 专业任选：${zxrx.length} 门 ${zxrx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`);
+    lines.push("");
+
+    // 创新实践类
+    const cx = recs.filter(r => String(r.kclbmc || "") === "通识实践与创新训练");
+    lines.push(`▸ 创新实践类（通识实践与创新训练）：${cx.length} 门 ${cx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`);
+    lines.push("");
+    lines.push("（学分要求值需结合培养方案，缺口统计将在后续版本加入）");
+
+    const text = lines.join("\n");
+    const pages = [];
+    for (let i = 0; i < text.length; i += 500) pages.push(text.slice(i, i + 500));
+    return pages;
+}
+
+/** 逐页弹出学业概览 */
+async function showAcademicOverview(items, bridgeP) {
+    try {
+        const pages = buildAcademicOverview(items);
+        for (let i = 0; i < pages.length; i++) {
+            const last = i === pages.length - 1;
+            await bridgeP.showAlert(
+                "学业概览" + (pages.length > 1 ? `（${i + 1}/${pages.length}）` : ""),
+                pages[i],
+                last ? "继续" : "下一页"
+            );
+        }
+    } catch (e) { /* 概览失败不阻断导入 */ }
+}
+
 // ==================== 主流程 ====================
 
 async function runImportFlow() {
@@ -298,7 +401,10 @@ async function runImportFlow() {
     // 1.2 白屏：登录完成且已取到数据，把页面上显示的原始字符全部替换为空白
     whiteout();
 
-    // 1.3 直接弹确认窗：确认 = 继续导入，取消 = 退回前一页
+    // 1.3 学业概览（公选/限选/创新/各学期学分统计）
+    await showAcademicOverview(items, bridgeP);
+
+    // 1.4 确认窗：确认 = 继续导入，取消 = 退回前一页
     let confirmed = 0;
     try {
         confirmed = await bridgeP.showSingleSelection(
