@@ -81,30 +81,50 @@ def reemit(fields, extra=None):
             out += enc_msg(fn, payload)
     return bytes(out)
 
-# ---------- 1. 构造新 Adapter 消息 ----------
+# ---------- 1. 构造 Adapter 消息 ----------
 
 IMPORT_URL = ("https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkmdcxIndex.html"
               "?doType=query&gnmkdm=N255010&xnm=&xqm=&kzlx=ck"
               "&queryModel.showCount=1000&queryModel.sortName=xnmc")
 
-adapter = b"".join([
-    enc_str(1, "GDOU_WECOM"),
-    enc_str(2, "广海·企业微信网关同步"),
-    enc_varint_field(3, 2),  # BACHELOR_AND_ASSOCIATE
-    enc_str(4, "gdou_wecom.js"),
-    enc_str(5, IMPORT_URL),
-    enc_str(6, "经 WebVPN 网关读取选课记录接口（sksj 格式），可选学期导入；"
-               "需先完成统一认证登录（支持企业微信扫码）。与官方教务适配互补。"),
-    enc_str(7, "GDou Student"),
-])
+PROBE_URL_JW = "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/"
+PROBE_URL_XG = "https://xg.gdou.edu.cn/xsfw/sys/grzxapp/*default/index.do#/grzx"
+
+# 调试适配器集合（幂等清理时一并移除）
+EXTRA_ADAPTER_IDS = ("GDOU_WECOM", "GDOU_PROBE_JW", "GDOU_PROBE_XG")
+
+def build_adapter(aid, name, script, url, desc):
+    return b"".join([
+        enc_str(1, aid),
+        enc_str(2, name),
+        enc_varint_field(3, 2),  # BACHELOR_AND_ASSOCIATE
+        enc_str(4, script),
+        enc_str(5, url),
+        enc_str(6, desc),
+        enc_str(7, "GDou Student"),
+    ])
+
+adapter = build_adapter(
+    "GDOU_WECOM", "广海·企业微信网关同步", "gdou_wecom.js", IMPORT_URL,
+    "经 WebVPN 网关读取选课记录接口（sksj 格式），可选学期导入；"
+    "需先完成统一认证登录（支持企业微信扫码）。与官方教务适配互补。")
+probe_jw = build_adapter(
+    "GDOU_PROBE_JW", "学业探测·教务（调试）", "gdou_probe.js", PROBE_URL_JW,
+    "调试工具：登录教务系统后，切到课表/考试/成绩/创新分所在页面点「执行导入」，"
+    "会把页面原始文本与接口线索分页弹出，逐页截图反馈即可。不保存任何数据。")
+probe_xg = build_adapter(
+    "GDOU_PROBE_XG", "学业探测·学工（调试）", "gdou_probe.js", PROBE_URL_XG,
+    "调试工具：登录学工个人中心（综合测评页）后点「执行导入」，"
+    "抓取综测总分与专业排名的页面原始数据供校准。不保存任何数据。")
+EXTRA_ADAPTERS = [adapter, probe_jw, probe_xg]
 
 # ---------- 2. 修改 school_index.pb ----------
 
 pb_path = os.path.join(WORK, "repo", "index", "school_index.pb")
 data = open(pb_path, "rb").read()
 
-# 幂等：若已包含 GDOU_WECOM 则先移除旧的追加项
-def strip_wecom(fields):
+# 幂等：若已包含我们追加的适配器则先移除
+def strip_extra(fields):
     schools_out = []
     for fn, wt, v in fields:
         if fn == 3:
@@ -112,12 +132,13 @@ def strip_wecom(fields):
             sid = next((x[2].decode() for x in sf if x[0] == 1), "")
             if sid == "GDOU":
                 sf = [x for x in sf
-                      if not (x[0] == 5 and b"GDOU_WECOM" in x[2])]
+                      if not (x[0] == 5 and any(
+                          eid.encode() in x[2] for eid in EXTRA_ADAPTER_IDS))]
                 v = reemit(sf)
         schools_out.append((fn, wt, v))
     return schools_out
 
-top = strip_wecom(parse_fields(data))
+top = strip_extra(parse_fields(data))
 
 # 只保留广东海洋大学条目（其他学校的入口全部隐藏）
 kept = []
@@ -144,7 +165,7 @@ for fn, wt, v in top:
             if f2 == 1: sid = v2.decode("utf-8")
         if sid == "GDOU":
             found = True
-            v = reemit(school_fields, extra=[(5, adapter)])
+            v = reemit(school_fields, extra=[(5, a) for a in EXTRA_ADAPTERS])
         new_top.append((fn, wt, v))
     else:
         new_top.append((fn, wt, v))
@@ -153,7 +174,7 @@ new_pb = reemit(new_top)
 open(pb_path, "wb").write(new_pb)
 print(f"[1/4] school_index.pb 已更新: {len(data)} -> {len(new_pb)} 字节")
 
-# 验证：重新解析确认 GDOU 现在有 2 个适配器
+# 验证：重新解析确认 GDOU 适配器数量
 schools = []
 for fn, wt, v in parse_fields(new_pb):
     if fn == 3:
@@ -166,7 +187,7 @@ for fn, wt, v in parse_fields(new_pb):
                 af = parse_fields(a[2])
                 name = next((x[2].decode() for x in af if x[0] == 2), "?")
                 print(f"      - {name}")
-            assert len(adapters) == 4, f"适配器数量异常: {len(adapters)}"
+            assert len(adapters) == 6, f"适配器数量异常: {len(adapters)}"
 
 # ---------- 3. 重打包 offline_schools.zip（保留原条目结构） ----------
 
@@ -175,16 +196,19 @@ src_zip_path = os.path.join(WORK, "offline_schools.zip")
 with zipfile.ZipFile(src_zip_path) as zin, \
      zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zout:
     js_name = "schools/resources/GDOU/gdou_wecom.js"
+    probe_js_name = "schools/resources/GDOU/gdou_probe.js"
     pb_name = "index/school_index.pb"
     js_data = open(os.path.join(WORK, "repo", "schools", "resources", "GDOU", "gdou_wecom.js"), "rb").read()
+    probe_js_data = open(os.path.join(WORK, "repo", "schools", "resources", "GDOU", "gdou_probe.js"), "rb").read()
     for item in zin.infolist():
         if item.filename == pb_name:
             zout.writestr(pb_name, new_pb)          # 替换为新版
-        elif item.filename == js_name:
+        elif item.filename in (js_name, probe_js_name):
             continue                                 # 不应存在，防重复
         else:
             zout.writestr(item.filename, zin.read(item.filename))
-    zout.writestr(js_name, js_data)                  # 新增适配脚本
+    zout.writestr(js_name, js_data)                  # 网关适配脚本
+    zout.writestr(probe_js_name, probe_js_data)      # 学业探测脚本
 print("[2/4] offline_schools.zip 已重打包")
 
 # ---------- 3.5 改写 resources.arsc 应用名（广海拾光） ----------
