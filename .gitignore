@@ -5,8 +5,9 @@ output/
 访问地址.txt
 
 # 第三方与构建二进制
-手机软件/
+# 手机软件/
 *.apk
+!release/*.apk
 *.idsig
 *.aab
 build/
