@@ -239,6 +239,16 @@ async function fetchSemesterInfo(xnm, xqm) {
 
 // ==================== 交互 ====================
 
+/** 白屏：清空页面显示的原始字符，避免用户看到大段 JSON */
+function whiteout() {
+    try {
+        const style = document.createElement("style");
+        style.textContent = "html,body{background:#ffffff !important;margin:0 !important}";
+        (document.head || document.documentElement).appendChild(style);
+        document.body.innerHTML = "";
+    } catch (e) { /* 白屏失败不影响导入 */ }
+}
+
 /** 按学期分组并排序（新学期在前），返回 [{key, label, count}] */
 function groupSemesters(items) {
     const map = new Map();
@@ -285,6 +295,24 @@ async function runImportFlow() {
     const items = data.items;
     bridge.showToast(`已读取 ${items.length} 条选课记录`);
 
+    // 1.2 白屏：登录完成且已取到数据，把页面上显示的原始字符全部替换为空白
+    whiteout();
+
+    // 1.3 直接弹确认窗：确认 = 继续导入，取消 = 退回前一页
+    let confirmed = 0;
+    try {
+        confirmed = await bridgeP.showSingleSelection(
+            "确认导入",
+            JSON.stringify(["确认导入", "取消"]),
+            0
+        );
+    } catch (e) { confirmed = -1; }
+    if (confirmed !== 0) {
+        bridge.showToast("已取消导入，返回上一页。");
+        try { history.back(); } catch (e2) { /* 无法后退时留在原地 */ }
+        return;
+    }
+
     // 1.5 选择校区作息（阳江校区使用错峰作息）
     let activeTimeSlots = TimeSlots;
     try {
@@ -321,19 +349,7 @@ async function runImportFlow() {
         return;
     }
 
-    // 4. 确认导入
-    const confirmed = await bridgeP.showAlert(
-        "确认导入",
-        `学期：${chosen.label}\n` +
-        `课程条目：${courses.length} 个时间段\n` +
-        (skippedEmpty > 0 ? `无固定时间的环节：${skippedEmpty} 条（不进课表）\n` : "") +
-        `\n将覆盖写入当前所选课表，是否继续？`,
-        "确认导入"
-    );
-    if (!confirmed) {
-        bridge.showToast("用户取消了导入。");
-        return;
-    }
+    // 4. 汇总提示（确认已在弹窗完成）
 
     // 5. 查询开学日期（失败不影响导入）
     const semInfo = await fetchSemesterInfo(String(chosen.xnmc).split("-")[0], chosen.xqm);
