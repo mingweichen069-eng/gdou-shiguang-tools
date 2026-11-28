@@ -3,6 +3,7 @@
 
 流程：解码 school_index.pb → 追加 GDOU_WECOM 适配器 → 只保留广海学校条目
      → 更新 offline_schools.zip → 改写 resources.arsc 应用名（广海拾光）
+     → 改写 classes.dex 的 JS_INTERCEPT_POST（文档创建时提前白屏字符页）
      → 重打包 APK（跳过旧签名）→ zipalign → apksigner 签名
 """
 import io, os, shutil, struct, zipfile, subprocess
@@ -249,6 +250,92 @@ zf.close()
 print(f"[3.5/4] resources.arsc 应用名改写: {names}")
 assert len(names) == 3, "应用名替换数量异常"
 
+# ---------- 3.6 改写 classes.dex：JS_INTERCEPT_POST 提前白屏 ----------
+
+# 背景：适配脚本只在点击「执行导入」后才注入，导致白屏晚于字符页出现。
+# 但 App 会把 JS_INTERCEPT_POST 通过 addDocumentStartJavaScript 注入到
+# 每个页面的文档创建阶段。把它等长替换为「原拦截逻辑压缩版 + 广海数据页
+# 提前白屏」，登录跳转到字符页的瞬间即为白屏，用户看不到原始 JSON 字符。
+# 为不破坏 dex 字符串表的字典序（二分查找依赖），保留原字符串前 64 字节。
+
+INTERCEPT_MARKER = b"Unified X-Requested-With interceptor active"
+INTERCEPT_HEAD_KEEP = 64  # 原样保留的前缀长度，保证字符串表排序不变
+
+def uleb_read(b, i):
+    v = 0; s = 0
+    while True:
+        x = b[i]; i += 1
+        v |= (x & 0x7F) << s
+        if not (x & 0x80): return v, i
+        s += 7
+
+def uleb_write(v):
+    return enc_varint(v)
+
+def patch_dex_string(dex: bytes) -> bytes:
+    """在 dex 中定位 JS_INTERCEPT_POST 字符串并等长替换。"""
+    cnt = dex.count(INTERCEPT_MARKER)
+    if cnt == 0:
+        return dex  # 已换过或结构变化，跳过
+    assert cnt == 1, f"标记出现 {cnt} 次"
+    m = dex.find(INTERCEPT_MARKER)
+    s0 = dex.rfind(b"(function() {", 0, m)
+    assert s0 != -1
+    e = dex.find(b"\x00", m, m + 64)
+    assert e != -1
+    old_len = e - s0                       # MUTF-8 字节长（不含 null）
+    # 从更近的位置逐个尝试，确保前缀值与字符串实际 UTF-16 数一致
+    ok = False
+    pstart = None
+    for k in (1, 2, 3):
+        try:
+            v, p2 = uleb_read(dex, s0 - k)
+        except Exception:
+            continue
+        text = dex[s0:e].decode("utf-8", "replace")
+        if v == len(text) and p2 == s0:
+            old_units, pstart = v, s0 - k
+            ok = True
+            break
+    assert ok, "未定位到合法的长度前缀"
+    print(f"      dex 字符串: 起点 {s0}，字节长 {old_len}，UTF-16 数 {old_units}")
+
+    replacement = open(REPLACEMENT_JS, "rb").read().decode("utf-8")
+    # 拼接：保留前缀（截断在 'if (!b' 处）→ 续接守卫 → 压缩主体 + 白屏钩子
+    assert replacement.startswith("(function(){var b=window.WebPostService;")
+    body_from_H = replacement[replacement.index("var H="):]
+    new_js = dex[s0:s0 + INTERCEPT_HEAD_KEEP].decode("utf-8") \
+        + "ridge || window._postInterceptInjected)return;" \
+        + "window._postInterceptInjected=true;" \
+        + body_from_H
+    new_b = new_js.encode("ascii")
+    assert len(new_b) <= old_len, f"替换脚本过长: {len(new_b)} > {old_len}"
+    padded = new_b + b" " * (old_len - len(new_b))  # 全 ASCII → 字节数==UTF-16 数
+    new_units = old_len
+    old_pref = dex[pstart:s0]
+    new_pref = uleb_write(new_units)
+    assert len(new_pref) == len(old_pref), \
+        f"长度前缀字节数变化: {len(old_pref)} -> {len(new_pref)}"
+    out = bytearray(dex)
+    out[pstart:s0] = new_pref
+    out[s0:e] = padded
+    print(f"      JS_INTERCEPT_POST 已替换: 新脚本 {len(new_b)} 字节 + {old_len - len(new_b)} 空格填充")
+    return bytes(out)
+
+REPLACEMENT_JS = os.path.join(WORK, "js_intercept_replacement.js")
+zf = zipfile.ZipFile(SRC_APK)
+dex_patched_map = {}
+patched_dex = 0
+for name in zf.namelist():
+    if name.endswith(".dex"):
+        nd = patch_dex_string(zf.read(name))
+        if nd != zf.read(name):
+            dex_patched_map[name] = nd
+            patched_dex += 1
+zf.close()
+assert patched_dex == 1, f"应恰好替换 1 个 dex，实际 {patched_dex}"
+print(f"[3.6/4] classes.dex 提前白屏钩子已注入: {list(dex_patched_map)}")
+
 # ---------- 4. 重打包 APK ----------
 
 tmp_apk = os.path.join(WORK, "patched.apk")
@@ -268,11 +355,15 @@ with zipfile.ZipFile(SRC_APK) as zin, \
             payload = open(zip_path, "rb").read()
         elif name == "resources.arsc":
             payload = arsc_patched
+        elif name in dex_patched_map:
+            payload = dex_patched_map[name]
         zout.writestr(zipfile.ZipInfo(name, date_time=item.date_time),
                       payload, compress_type=item.compress_type)
 print("[3/4] APK 已重打包（跳过旧签名）")
 
 # ---------- 5. zipalign + 签名 ----------
+
+SIGN_ENV = dict(os.environ, JAVA_HOME=r"C:/Program Files/Microsoft/jdk-17.0.21.102-hotspot")
 
 aligned = os.path.join(WORK, "aligned.apk")
 subprocess.run([f"{BT36}/zipalign.exe", "-f", "-P", "16", "4", tmp_apk, aligned], check=True)
@@ -282,13 +373,13 @@ r = subprocess.run([f"{BT}/apksigner.bat", "sign",
                     "--ks", KS, "--ks-pass", "pass:123456",
                     "--ks-key-alias", "shiguang",
                     "--out", OUT_APK, aligned],
-                   capture_output=True, text=True)
+                   capture_output=True, text=True, env=SIGN_ENV)
 assert r.returncode == 0, r.stderr
 print("[4/4] 已签名:", OUT_APK)
 
 # 校验
 v = subprocess.run([f"{BT}/apksigner.bat", "verify", "--print-certs", OUT_APK],
-                   capture_output=True, text=True)
+                   capture_output=True, text=True, env=SIGN_ENV)
 print(v.stdout[:300] or v.stderr[:300])
 sz = os.path.getsize(OUT_APK)
 print(f"完成，大小 {sz/1024/1024:.1f} MB")
