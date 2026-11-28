@@ -87,7 +87,7 @@ IMPORT_URL = ("https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkmd
               "?doType=query&gnmkdm=N255010&xnm=&xqm=&kzlx=ck"
               "&queryModel.showCount=1000&queryModel.sortName=xnmc")
 
-PROBE_URL_JW = "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/"
+PROBE_URL_JW = "https://jw.gdou.edu.cn/"  # 直连教务系统（校外可访问，登录后进手机版首页）
 PROBE_URL_XG = "https://xg.gdou.edu.cn/xsfw/sys/grzxapp/*default/index.do#/grzx"
 
 # 调试适配器集合（幂等清理时一并移除）

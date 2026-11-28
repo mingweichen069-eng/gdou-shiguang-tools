@@ -1,35 +1,50 @@
 /**
- * 广东海洋大学 · 学业信息探测（调试用）
+ * 广东海洋大学 · 学业信息探测（调试用）v0.2
  * @author GDou Student
- * @version 0.1
  *
- * 用法：选择本调试适配器 → 在教务系统（课表/考试/成绩/创新分所在页）
- * 或学工个人中心的目标页面点「执行导入」。
- * 脚本会把当前页面的地址、可见文本、后台请求线索分页弹出，
+ * 用法：选择本调试适配器 → 在目标页面（教务系统课表/考试/成绩/创新分，
+ * 或学工个人中心）点「执行导入」。
+ * 输出：页面地址/标题 → 识别结果 → 页面文本 → 数据接口回包。
  * 逐页截图反馈给开发者用于字段校准。不保存任何数据。
  */
 (function () {
 
 const MAX_TEXT = 6000;   // 页面文本最多取 6000 字符
 const CHUNK = 1100;      // 每个弹窗显示的字符数
+const MAX_API = 3;       // 最多探测的数据接口数
 
-/** 收集页面发过的 XHR/fetch 请求线索（排除静态资源） */
-function collectResources() {
+/** 从页面文本中识别已知结构（综测排名等） */
+function parseOverview(text) {
+    const lines = String(text || "").split("\n").map(s => s.trim()).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (/^20\d{2}-20\d{2}学年$/.test(lines[i])) {
+            for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
+                const s = lines[j].match(/^([\d.]+)\s*\/\s*(\d+)\s*\/\s*(\d+)$/);
+                if (s) {
+                    out.push(lines[i] + "：综测总分 " + s[1] + "，专业排名 " + s[2] + " / " + s[3]);
+                    break;
+                }
+            }
+        }
+        const m2 = lines[i].match(/创新(?:学分|分|总分|成绩)?[^\d]{0,8}(\d+(?:\.\d+)?)/);
+        if (m2 && out.indexOf(lines[i]) === -1) out.push("创新分线索: " + lines[i]);
+    }
+    return out.length ? out.join("\n") : "（本页未识别到已知结构，属正常，原始文本照样有价值）";
+}
+
+/** 收集页面发过的 .do 数据接口（排除静态资源） */
+function collectApiEndpoints() {
     try {
         const seen = new Set();
         const out = [];
-        const entries = performance.getEntriesByType("resource") || [];
-        for (const e of entries) {
+        for (const e of (performance.getEntriesByType("resource") || [])) {
             const u = String(e.name || "");
             if (!u || seen.has(u)) continue;
             seen.add(u);
-            if (/\.(js|css|png|jpe?g|gif|webp|woff2?|ttf|svg|ico|map)(\?|#|$)/i.test(u)) continue;
-            const it = String(e.initiatorType || "");
-            if (it === "xmlhttprequest" || it === "fetch" || /cx|query|\.do(\?|$)/i.test(u)) {
-                out.push("[" + it + "] " + u);
-            }
+            if (/\.do(\?|$)/.test(u) && /query|check|get|cx|list/i.test(u)) out.push(u);
         }
-        return out.slice(0, 30);
+        return out.slice(0, MAX_API);
     } catch (e) {
         return [];
     }
@@ -48,30 +63,65 @@ async function showChunks(bridgeP, titlePrefix, text, maxChars) {
     }
 }
 
+/** 主动请求页面上发现的数据接口，显示回包（GET/POST 各试一次） */
+async function probeApis(bridgeP) {
+    const urls = collectApiEndpoints();
+    for (const base of urls) {
+        for (const method of ["POST", "GET"]) {
+            try {
+                const opt = { method: method, credentials: "include" };
+                if (method === "POST") {
+                    opt.headers = { "Content-Type": "application/json;charset=UTF-8" };
+                    opt.body = "{}";
+                }
+                const resp = await fetch(base, opt);
+                const t = await resp.text();
+                await bridgeP.showAlert(
+                    "接口回包 [" + method + " " + resp.status + "]",
+                    "…" + base.slice(-110) + "\n\n" + t.slice(0, 900),
+                    "下一页"
+                );
+            } catch (e) {
+                await bridgeP.showAlert(
+                    "接口回包 [" + method + " 失败]",
+                    "…" + base.slice(-110) + "\n" + e.message,
+                    "下一页"
+                );
+            }
+        }
+    }
+}
+
 async function run() {
     const bridge = window.shiguangBridge;
     const bridgeP = window.shiguangBridgePromise;
     if (!bridge || !bridgeP) return;
 
-    // 0. 页面概况
+    // 1. 页面概况
     let text = "";
     try { text = ((document.body && document.body.innerText) || "").trim(); } catch (e) {}
     const head =
         "地址: " + String(location.href || "").slice(0, 300) +
         "\n标题: " + String(document.title || "") +
         "\n页面文本: " + text.length + " 字符（截取前 " + MAX_TEXT + "）" +
-        "\n\n接下来逐页显示页面文本和接口线索，请把每一页都截图反馈。";
+        "\n\n接下来依次显示：识别结果 → 页面文本 → 接口回包，请每页截图。";
     await bridgeP.showAlert("学业探测 0/概况", head, "开始");
 
-    // 1. 页面可见文本
+    // 2. 识别结果
+    await bridgeP.showAlert("学业探测·识别结果", parseOverview(text), "下一页");
+
+    // 3. 页面可见文本
     await showChunks(bridgeP, "学业探测·页面文本", text, MAX_TEXT);
 
-    // 2. 接口线索
-    const res = collectResources();
-    if (res.length) {
-        await showChunks(bridgeP, "学业探测·接口线索", res.join("\n"), 3000);
+    // 4. 数据接口回包
+    const apis = collectApiEndpoints();
+    if (apis.length) {
+        await bridgeP.showAlert("学业探测·接口列表",
+            apis.map(u => "…" + u.slice(-100)).join("\n"), "开始回包探测");
+        await probeApis(bridgeP);
     } else {
-        await bridgeP.showAlert("学业探测·接口线索", "未捕获到 XHR/fetch 请求（可能页面早已加载完，刷新本页后立刻点执行导入即可捕获）。", "完成");
+        await bridgeP.showAlert("学业探测·接口列表",
+            "本页未发现 .do 数据接口（可能页面早已加载完，刷新本页后立刻点执行导入再试）。", "完成");
     }
 
     bridge.showToast("探测完成！请把所有弹窗截图反馈。");
