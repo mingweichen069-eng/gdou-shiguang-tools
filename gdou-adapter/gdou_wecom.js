@@ -396,10 +396,12 @@ async function showAcademicOverview(items, bridgeP, bridge) {
     try {
         const data = buildAcademicData(items);
         try {
-            if (bridge && typeof bridge.saveAcademicReport === "function") {
+            // 注意：saveAcademicReport 只存在于 Promise 桥（shiguangBridgePromise），
+            // 同步桥 shiguangBridge 上没有该方法，直接调 bridge.saveAcademicReport 会静默跳过。
+            if (bridgeP && typeof bridgeP.saveAcademicReport === "function") {
+                await bridgeP.saveAcademicReport(JSON.stringify(data));
+            } else if (bridge && typeof bridge.saveAcademicReport === "function") {
                 await bridge.saveAcademicReport(JSON.stringify(data));
-            } else if (window.shiguangBridge && typeof window.shiguangBridge.saveAcademicReport === "function") {
-                await window.shiguangBridge.saveAcademicReport(JSON.stringify(data));
             }
         } catch (e) { /* 保存失败不阻断 */ }
         const pages = buildAcademicPages(data);
