@@ -1,17 +1,81 @@
 /**
- * 广东海洋大学 · 学业信息探测（调试用）v0.3
+ * 广东海洋大学 · 学业信息探测（调试用）v0.4
  * @author GDou Student
  *
  * 用法：选择本调试适配器 → 在目标页面（教务系统课表/考试/成绩/创新分，
  * 或学工个人中心）点「执行导入」。
- * 输出：页面地址/标题 → 识别结果 → 页面文本 → 数据接口回包。
+ * 输出使用页面内全屏可滚动查看器（不受原生弹窗字数限制），
+ * 内容分页显示，可上下滚动看完每一页的全部内容。
  * 逐页截图反馈给开发者用于字段校准。不保存任何数据。
  */
 (function () {
 
-const MAX_TEXT = 6000;   // 页面文本最多取 6000 字符
-const CHUNK = 1100;      // 每个弹窗显示的字符数
-const MAX_API = 6;       // 最多探测的数据接口数
+const PAGE_CHARS = 2600;  // 每页字符数（页面可滚动，不会被截断）
+const MAX_API = 6;        // 最多探测的数据接口数
+
+/** 遮盖原页面并创建全屏查看器 */
+function ensureOverlay() {
+    let o = document.getElementById("po_overlay");
+    if (o) return o;
+    try { document.documentElement.style.background = "#fff"; } catch (e) {}
+    o = document.createElement("div");
+    o.id = "po_overlay";
+    o.style.cssText =
+        "position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;" +
+        "background:#fff;color:#111;display:flex;flex-direction:column;";
+    const head = document.createElement("div");
+    head.id = "po_head";
+    head.style.cssText =
+        "flex:0 0 auto;padding:10px 12px;font:700 14px/1.4 sans-serif;" +
+        "border-bottom:1px solid #bbb;background:#f2f2f2;word-break:break-all;";
+    const body = document.createElement("pre");
+    body.id = "po_body";
+    body.style.cssText =
+        "flex:1 1 auto;overflow:auto;margin:0;padding:10px 12px;" +
+        "white-space:pre-wrap;word-break:break-all;" +
+        "font:12px/1.5 Menlo,Consolas,monospace;color:#111;";
+    const foot = document.createElement("div");
+    foot.style.cssText =
+        "flex:0 0 auto;padding:10px 12px;border-top:1px solid #bbb;" +
+        "background:#f2f2f2;text-align:center;";
+    const btn = document.createElement("button");
+    btn.id = "po_btn";
+    btn.style.cssText = "font-size:15px;padding:10px 30px;";
+    btn.textContent = "下一页";
+    foot.appendChild(btn);
+    o.appendChild(head);
+    o.appendChild(body);
+    o.appendChild(foot);
+    (document.body || document.documentElement).appendChild(o);
+    return o;
+}
+
+/** 显示一页内容（可滚动），点击底部按钮继续 */
+function showScreen(title, text, btnLabel) {
+    const o = ensureOverlay();
+    o.querySelector("#po_head").textContent = title;
+    o.querySelector("#po_body").textContent = String(text || "");
+    o.querySelector("#po_body").scrollTop = 0;
+    const btn = o.querySelector("#po_btn");
+    btn.textContent = btnLabel || "下一页";
+    return new Promise(function (resolve) {
+        btn.onclick = function () { btn.onclick = null; resolve(); };
+    });
+}
+
+/** 长文本按 PAGE_CHARS 分页逐屏显示 */
+async function showPaged(titlePrefix, text) {
+    const t = String(text || "");
+    const total = Math.max(1, Math.ceil(t.length / PAGE_CHARS));
+    for (let i = 0; i < t.length; i += PAGE_CHARS) {
+        const page = Math.floor(i / PAGE_CHARS) + 1;
+        const label = total > 1 ? "（第 " + page + " / " + total + " 页）" : "";
+        const last = i + PAGE_CHARS >= t.length;
+        await showScreen(titlePrefix + " " + label,
+            t.slice(i, i + PAGE_CHARS),
+            last ? "完成" : "下一页");
+    }
+}
 
 /** 从页面文本中识别已知结构（综测排名等） */
 function parseOverview(text) {
@@ -56,24 +120,13 @@ function collectApiEndpoints() {
     }
 }
 
-/** 分页弹出文本，每页等待用户点击「下一页」 */
-async function showChunks(bridgeP, titlePrefix, text, maxChars) {
-    const t = String(text || "").slice(0, maxChars);
-    for (let i = 0, page = 1; i < t.length; i += CHUNK, page++) {
-        const hasMore = i + CHUNK < t.length;
-        await bridgeP.showAlert(
-            titlePrefix + " 第" + page + "页",
-            t.slice(i, i + CHUNK),
-            hasMore ? "下一页" : "完成"
-        );
-    }
-}
-
 /** 主动请求页面上发现的数据接口，显示回包（GET/POST 各试一次） */
-async function probeApis(bridgeP) {
+async function probeApis() {
     const urls = collectApiEndpoints();
-    for (const base of urls) {
+    for (let k = 0; k < urls.length; k++) {
+        const base = urls[k];
         for (const method of ["POST", "GET"]) {
+            let head = "", text = "";
             try {
                 const opt = { method: method, credentials: "include" };
                 if (method === "POST") {
@@ -82,55 +135,56 @@ async function probeApis(bridgeP) {
                 }
                 const resp = await fetch(base, opt);
                 const t = await resp.text();
-                await bridgeP.showAlert(
-                    "接口回包 [" + method + " " + resp.status + "]",
-                    "…" + base.slice(-110) + "\n\n" + t.slice(0, 900),
-                    "下一页"
-                );
+                head = "接口回包 " + (k + 1) + "/" + urls.length +
+                    " [" + method + " " + resp.status + "]";
+                text = "接口: " + base + "\n\n" + t;
             } catch (e) {
-                await bridgeP.showAlert(
-                    "接口回包 [" + method + " 失败]",
-                    "…" + base.slice(-110) + "\n" + e.message,
-                    "下一页"
-                );
+                head = "接口回包 " + (k + 1) + "/" + urls.length +
+                    " [" + method + " 失败]";
+                text = "接口: " + base + "\n\n错误: " + e.message;
             }
+            await showPaged(head, text);
         }
     }
 }
 
 async function run() {
     const bridge = window.shiguangBridge;
-    const bridgeP = window.shiguangBridgePromise;
-    if (!bridge || !bridgeP) return;
+    if (!bridge || !window.shiguangBridgePromise) return;
 
-    // 1. 页面概况
     let text = "";
     try { text = ((document.body && document.body.innerText) || "").trim(); } catch (e) {}
-    const head =
-        "地址: " + String(location.href || "").slice(0, 300) +
+
+    // 0. 概况（查看器从这一屏开始出现，原页面被遮盖）
+    await showScreen("学业探测 0/概况",
+        "地址: " + String(location.href || "") +
         "\n标题: " + String(document.title || "") +
-        "\n页面文本: " + text.length + " 字符（截取前 " + MAX_TEXT + "）" +
-        "\n\n接下来依次显示：识别结果 → 页面文本 → 接口回包，请每页截图。";
-    await bridgeP.showAlert("学业探测 0/概况", head, "开始");
+        "\n页面文本: " + text.length + " 字符" +
+        "\n\n接下来依次显示：识别结果 → 页面文本 → 接口回包。" +
+        "\n每页内容都可以上下滚动查看全部，不会被截断；看完点底部按钮继续。请逐页截图。",
+        "开始");
 
-    // 2. 识别结果
-    await bridgeP.showAlert("学业探测·识别结果", parseOverview(text), "下一页");
+    // 1. 识别结果
+    await showScreen("学业探测·识别结果", parseOverview(text), "下一页");
 
-    // 3. 页面可见文本
-    await showChunks(bridgeP, "学业探测·页面文本", text, MAX_TEXT);
+    // 2. 页面可见文本
+    await showPaged("学业探测·页面文本", text);
 
-    // 4. 数据接口回包
+    // 3. 数据接口回包
     const apis = collectApiEndpoints();
     if (apis.length) {
-        await bridgeP.showAlert("学业探测·接口列表",
-            apis.map(u => "…" + u.slice(-100)).join("\n"), "开始回包探测");
-        await probeApis(bridgeP);
+        await showScreen("学业探测·接口列表",
+            apis.map((u, i) => (i + 1) + ". " + u).join("\n") +
+            "\n\n点「开始回包探测」逐个请求并显示服务器回包。",
+            "开始回包探测");
+        await probeApis();
     } else {
-        await bridgeP.showAlert("学业探测·接口列表",
-            "本页未发现 .do 数据接口（可能页面早已加载完，刷新本页后立刻点执行导入再试）。", "完成");
+        await showScreen("学业探测·接口列表",
+            "本页未发现 .do 数据接口（可能页面早已加载完，刷新本页后立刻点执行导入再试）。",
+            "完成");
     }
 
-    bridge.showToast("探测完成！请把所有弹窗截图反馈。");
+    bridge.showToast("探测完成！请把所有页面截图反馈。");
 }
 
 run();
