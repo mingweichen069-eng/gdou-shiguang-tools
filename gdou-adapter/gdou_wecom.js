@@ -2,7 +2,7 @@
  * 广东海洋大学 · 企业微信网关同步（选课记录版）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.2
+ * @version 1.3
  *
  * 与官方 GDOU_01（直连教务 PC 接口）互补：
  *   本适配器走学校 WebVPN 网关（wfw.gdou.edu.cn）读取「选课记录」接口，
@@ -307,6 +307,53 @@ async function fetchPageText(path) {
     }
 }
 
+/**
+ * 在隐藏 iframe 里真实加载教务手机版页面（同源可读取），
+ * 轮询等待 Angular 渲染出数据后返回页面文本（失败/超时返回 null）。
+ */
+function renderPageText(path, markers, timeoutMs) {
+    const limit = timeoutMs || 12000;
+    return new Promise(resolve => {
+        try {
+            const f = document.createElement("iframe");
+            f.style.cssText =
+                "position:fixed;left:-9999px;top:0;width:1100px;height:800px;border:0;";
+            let done = false;
+            const finish = txt => {
+                if (done) return;
+                done = true;
+                try { if (f.parentNode) f.parentNode.removeChild(f); } catch (e) {}
+                resolve(txt && txt.length > 50 ? txt : null);
+            };
+            f.onload = () => {
+                const start = Date.now();
+                const poll = setInterval(() => {
+                    try {
+                        const doc = f.contentDocument;
+                        const t = (doc && doc.body && doc.body.innerText) || "";
+                        if (markers.some(m => t.indexOf(m) !== -1)) {
+                            clearInterval(poll);
+                            finish(t);
+                        } else if (Date.now() - start > limit) {
+                            clearInterval(poll);
+                            finish(t);
+                        }
+                    } catch (e) {
+                        clearInterval(poll);
+                        finish(null);
+                    }
+                }, 300);
+            };
+            f.onerror = () => finish(null);
+            f.src = path;
+            (document.body || document.documentElement).appendChild(f);
+            setTimeout(() => finish(null), limit + 6000);
+        } catch (e) {
+            resolve(null);
+        }
+    });
+}
+
 /** 解析学分及退课情况页文本 → 毕业要求/已获得学分 */
 function parseCreditSummary(text) {
     const t = String(text || "").replace(/\s+/g, "");
@@ -339,8 +386,11 @@ function parseExamList(text) {
             exams.push({ name, time, loc: loc === "无" ? "" : loc });
         }
     }
-    exams.sort((a, b) => a.time.localeCompare(b.time));
-    return exams;
+    // 过滤未渲染的模板占位符与无效条目，并按时间排序
+    const valid = exams.filter(e =>
+        e.name.indexOf("{{") === -1 && /\d{4}-\d{2}-\d{2}/.test(e.time));
+    valid.sort((a, b) => a.time.localeCompare(b.time));
+    return valid;
 }
 
 /** 解析成绩页文本 → 加权绩点统计（成绩：x → 学分：x → 绩点：x 三连行） */
@@ -442,7 +492,7 @@ function buildAcademicOverview(items) {
     const cx = recs.filter(r => String(r.kclbmc || "") === "通识实践与创新训练");
     lines.push(`▸ 创新实践类（通识实践与创新训练）：${cx.length} 门 ${cx.reduce((s, r) => s + xf(r), 0).toFixed(1)} 分`);
     lines.push("");
-    lines.push("（学分要求值需结合培养方案，缺口统计将在后续版本加入）");
+    lines.push("接下来：毕业缺口 → 绩点 → 考试安排。");
 
     const text = lines.join("\n");
     const pages = [];
@@ -457,14 +507,15 @@ async function showAcademicOverview(items, bridgeP, bridge) {
         for (let i = 0; i < text.length; i += 500) pages.push(text.slice(i, i + 500));
     };
 
-    // 并发抓取：学分及退课情况页（毕业要求）、考试页、成绩页
+    // 并发抓取（隐藏 iframe 真实渲染页面后读取文本）：
+    // 学分及退课情况页（毕业要求）、考试页、成绩页
     bridge && bridge.showToast("正在统计毕业缺口 / 绩点 / 考试安排…");
     const [creditText, examText, gradeText] = await Promise.all([
-        fetchPageText(GATEWAY_CREDIT_PATH),
-        fetchPageText(GATEWAY_EXAM_PATH),
+        renderPageText(GATEWAY_CREDIT_PATH, ["修读要求学分", "已获得"]),
+        renderPageText(GATEWAY_EXAM_PATH, ["考试时间"]),
         (async () => {
             for (const p of GATEWAY_GRADE_PATHS) {
-                const t = await fetchPageText(p);
+                const t = await renderPageText(p, ["绩点"]);
                 if (t && /成绩/.test(t)) return t;
             }
             return null;

@@ -110,7 +110,12 @@ def build_adapter(aid, name, script, url, desc):
 adapter = build_adapter(
     "GDOU_WECOM", "广海·企业微信网关同步", "gdou_wecom.js", IMPORT_URL,
     "经 WebVPN 网关读取选课记录接口（sksj 格式），可选学期导入；"
+    "导入前展示学业概览（学分统计/毕业缺口/绩点/考试安排）。"
     "需先完成统一认证登录（支持企业微信扫码）。与官方教务适配互补。")
+overview = build_adapter(
+    "GDOU_OVERVIEW", "学业概览·广海（免导入）", "gdou_overview.js", IMPORT_URL,
+    "只查询不导入：展示总学分/各学期学分/公选模块明细/限选/创新类学分、"
+    "毕业缺口（要求166·已获得）、加权绩点、考试安排。需先登录网关。")
 probe_jw = build_adapter(
     "GDOU_PROBE_JW", "学业探测·教务（调试）", "gdou_probe.js", PROBE_URL_JW,
     "调试工具：登录教务系统后，切到课表/考试/成绩/创新分所在页面点「执行导入」，"
@@ -119,7 +124,7 @@ probe_xg = build_adapter(
     "GDOU_PROBE_XG", "学业探测·学工（调试）", "gdou_probe.js", PROBE_URL_XG,
     "调试工具：登录学工个人中心（综合测评页）后点「执行导入」，"
     "抓取综测总分与专业排名的页面原始数据供校准。不保存任何数据。")
-EXTRA_ADAPTERS = [adapter, probe_jw, probe_xg]
+EXTRA_ADAPTERS = [adapter, overview, probe_jw, probe_xg]
 
 # ---------- 2. 修改 school_index.pb ----------
 
@@ -190,7 +195,7 @@ for fn, wt, v in parse_fields(new_pb):
                 af = parse_fields(a[2])
                 name = next((x[2].decode() for x in af if x[0] == 2), "?")
                 print(f"      - {name}")
-            assert len(adapters) == 6, f"适配器数量异常: {len(adapters)}"
+            assert len(adapters) == 7, f"适配器数量异常: {len(adapters)}"
 
 # ---------- 3. 重打包 offline_schools.zip（保留原条目结构） ----------
 
@@ -200,17 +205,20 @@ with zipfile.ZipFile(src_zip_path) as zin, \
      zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zout:
     js_name = "schools/resources/GDOU/gdou_wecom.js"
     probe_js_name = "schools/resources/GDOU/gdou_probe.js"
+    ov_js_name = "schools/resources/GDOU/gdou_overview.js"
     pb_name = "index/school_index.pb"
     js_data = open(os.path.join(WORK, "repo", "schools", "resources", "GDOU", "gdou_wecom.js"), "rb").read()
     probe_js_data = open(os.path.join(WORK, "repo", "schools", "resources", "GDOU", "gdou_probe.js"), "rb").read()
+    ov_js_data = open(os.path.join(WORK, "repo", "schools", "resources", "GDOU", "gdou_overview.js"), "rb").read()
     for item in zin.infolist():
         if item.filename == pb_name:
             zout.writestr(pb_name, new_pb)          # 替换为新版
-        elif item.filename in (js_name, probe_js_name):
+        elif item.filename in (js_name, probe_js_name, ov_js_name):
             continue                                 # 不应存在，防重复
         else:
             zout.writestr(item.filename, zin.read(item.filename))
     zout.writestr(js_name, js_data)                  # 网关适配脚本
+    zout.writestr(ov_js_name, ov_js_data)            # 学业概览脚本（免导入）
     zout.writestr(probe_js_name, probe_js_data)      # 学业探测脚本
 print("[2/4] offline_schools.zip 已重打包")
 
