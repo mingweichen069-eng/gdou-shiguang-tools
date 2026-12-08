@@ -12,6 +12,8 @@ output/
 *.aab
 build/
 .gradle/
+.kotlin/
+*.hprof
 local.properties
 
 # Python

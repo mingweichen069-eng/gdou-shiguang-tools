@@ -7,6 +7,14 @@
 
 ### 0. 现成的 APK 下载（release/）
 
+**最新版：[广海拾光V45.apk](release/广海拾光V45.apk)**（约 6.0 MB，安卓 8.0+，arm64-v8a）
+
+广海拾光定制版 V45：数据同步中心 + 全屏同步等待页 + GDOU 四 Tab（成绩 / 考试 / 公选学分 / 空教室）+
+空教室区间缓存。源码见 [shiguang-src/](shiguang-src/)，改动记录见
+[release/广海拾光V45-更新说明.md](release/广海拾光V45-更新说明.md)（V41~V44 说明在 `release/历史更新说明/`）。
+
+> 签名与官方不同，需先卸载官方版再安装；覆盖安装本项目的旧版本可直接升级。
+
 **[拾光课程表-广海增强版(arm64)-用户版.apk](release/拾光课程表-广海增强版(arm64)-用户版.apk)**（约 5.3 MB，安卓 8.0+）
 
 基于拾光课程表官方 v2.1.0 制作：内置「广海·企业微信网关同步」适配器（支持阳江校区错峰作息）、
@@ -51,6 +59,30 @@
   [培养方案差异化方案.md](docs/培养方案差异化方案.md)
 
 完整改动与构建方式见 [docs/学业概览v2.0更新说明.md](docs/学业概览v2.0更新说明.md)。
+
+### 5. 广海拾光定制源码（shiguang-src/）
+
+基于拾光课程表官方源码（Kotlin Multiplatform + Compose Multiplatform）的广东海洋大学定制工程，
+当前版本 **V45**，产物即上面的 `release/广海拾光V45.apk`。
+
+主要定制点：
+
+- **数据同步中心**：账号密码只在教务网页里输入一次，登录态保留；课程 / 成绩 / 考试 / 空教室按需勾选同步
+- **全屏同步等待页**：导入时遮住教务网页的接口请求与页面跳转，任务清单与进度随所选模块自动变化，配色跟随主题
+- **GDOU 四 Tab**：成绩 / 考试 / 公选学分 / 空教室，胶囊式 Tab、空态统一为「数据为空，请点击右上角导入」
+- **空教室区间缓存**：一次导入所选日期前后 7 天，最多保留两段、重叠顺延、超限弹窗
+- **学校适配脚本**：`shared/assets/offline_repo/schools/resources/GDOU/` 下的 `gdou_wecom.js`、
+  `gdou_emptyroom.js`（动态读取教务节次、日期反查、批量并发）
+
+构建（Windows，JDK 21）：
+
+```bash
+cd shiguang-src
+./gradlew :shared:packSchoolsZip :androidApp:assembleRelease
+# 产物：androidApp/build/outputs/apk/release/shiguangschedule-v2.1.0-arm64-v8a-release.apk
+```
+
+`local.properties`（SDK 路径）、`build/`、签名文件均未入库，需本地自行配置。
 
 ## 致谢与借用声明
 

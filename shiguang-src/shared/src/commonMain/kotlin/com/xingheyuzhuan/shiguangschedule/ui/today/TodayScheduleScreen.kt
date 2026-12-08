@@ -1,0 +1,2969 @@
+package com.xingheyuzhuan.shiguangschedule.ui.today
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import com.xingheyuzhuan.shiguangschedule.ui.components.ToastManager
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.jetbrains.compose.resources.vectorResource
+import shiguangschedule.shared.generated.resources.Res
+import shiguangschedule.shared.generated.resources.refresh_24px
+import shiguangschedule.shared.generated.resources.sync_alt_24px
+import shiguangschedule.shared.generated.resources.arrow_drop_down_24px
+import shiguangschedule.shared.generated.resources.calendar_today_24px
+import com.xingheyuzhuan.shiguangschedule.tool.FileManagerCallbacks
+import com.xingheyuzhuan.shiguangschedule.tool.extractPdfText
+import com.xingheyuzhuan.shiguangschedule.tool.rememberFileManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.time.Clock
+import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.Instant
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.daysUntil
+import kotlinx.datetime.isoDayNumber
+import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+/**
+ * 学业概览页（原「今日课程」界面）。
+ *
+ * v3.0：
+ * - 修复三个 Tab 点击无响应（Tab 容器缺少 clickable）；
+ * - 展示「具体课程学分明细」（来自选课记录 courses）；
+ * - 空白 / 未匹配培养方案时提供「手动添加培养方案」入口，可粘贴文档文本或规则 JSON，
+ *   由 parseCultivationPlan 解析；后期替换为后台自动下发（schema 不变，见 培养方案工具/）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TodayScheduleScreen(
+    onNavigate: (com.xingheyuzhuan.shiguangschedule.Destination) -> Unit,
+    onBack: () -> Unit,
+    viewModel: TodayScheduleViewModel = org.koin.compose.viewmodel.koinViewModel()
+) {
+    val report by viewModel.academicReport.collectAsState()
+    val plan by viewModel.cultivationPlan.collectAsState()
+    val activeTerm by viewModel.activeTerm.collectAsState()
+    val emptyRoomReport by viewModel.emptyRoomReport.collectAsState()
+    // 顶栏副标题跟随当前 Tab：空教室用自己的刷新时间，其他页用学业数据时间
+    var academicTab by remember { mutableStateOf(0) }
+
+    val todayText = Clock.System.now()
+        .toLocalDateTime(TimeZone.currentSystemDefault()).date.toString()
+    val emptyRoomTodayExists = emptyRoomReport?.let { r ->
+        r.days.any { it.date == todayText } || r.date == todayText
+    } == true
+
+    // V31：所有导入入口统一收敛到「数据同步中心」，页面内不再散落导入按钮。
+    val openFullImport = {
+        onNavigate(com.xingheyuzhuan.shiguangschedule.Destination.SyncCenter)
+    }
+
+    // 空教室查询：打开教务「查询空闲教室」页面并注入 gdou_emptyroom.js。
+    // 把用户选定的日期一并传入，脚本据此把日期换算成周次/星期后再查询，
+    // 避免"选任何日期查出来的都是当天数据"的问题。
+    val openEmptyRoomQuery: (String, String) -> Unit = { date, policy ->
+        // 双通道传日期 / 缓存策略：queryDate、cachePolicy 供 WebView 注入，
+        // sgdate、sgpolicy 拼进 URL 供脚本从 location 兜底读取。
+        val separator = if (EMPTY_ROOM_QUERY_URL.contains("?")) "&" else "?"
+        val urlWithDate = EMPTY_ROOM_QUERY_URL + separator + "sgdate=" + date +
+            "&sgpolicy=" + policy
+        onNavigate(
+            com.xingheyuzhuan.shiguangschedule.Destination.WebView(
+                initialUrl = urlWithDate,
+                assetJsPath = "GDOU/gdou_emptyroom.js",
+                showImportBar = true,
+                queryDate = date,
+                cachePolicy = policy
+            )
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "GDOU",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        // 副标题：原来这里显示「姓名 · 班级 · 学号 · 学院」，
+                        // 网页个人数据读取不全只显示出「— · 学院」，改为数据更新时间。
+                        UpdatedAtLine(
+                            if (academicTab == 3) emptyRoomReport?.savedAt else report?.savedAt
+                        )
+                    }
+                },
+                actions = {
+                    // V45：图标从 sync_alt（两个反向箭头，容易被当成「换课表」）改成顺时针 🔃，
+                    // 与课表页右上角统一：顺时针刷新 = 数据导入，点击进入数据同步中心。
+                    IconButton(onClick = openFullImport) {
+                        Icon(
+                            imageVector = vectorResource(Res.drawable.refresh_24px),
+                            contentDescription = "数据导入",
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors()
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            AcademicOverviewContent(
+                report = report,
+                plan = plan,
+                activeTerm = activeTerm,
+                enrollYear = enrollYearFrom(report?.profile?.studentId),
+                onSelectTerm = viewModel::setActiveTerm,
+                onOpenImport = openFullImport,
+                emptyRoomReport = emptyRoomReport,
+                onOpenEmptyRoomQuery = openEmptyRoomQuery,
+                onPageChanged = { academicTab = it }
+            )
+        }
+    }
+}
+
+/** 顶部小字：数据更新时间（无数据时不显示） */
+@Composable
+private fun UpdatedAtLine(savedAt: String?) {
+    if (savedAt.isNullOrBlank()) return
+    Text(
+        text = "数据更新于 $savedAt",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.outline
+    )
+}
+
+/** 教务网关入口网址（企业微信内可直接打开，需统一身份认证登录） */
+private const val ACADEMIC_GATEWAY_URL = "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/"
+
+/** 查询空闲教室页面（gnmkdm N2155，来自首页菜单 clickMenu） */
+private const val EMPTY_ROOM_QUERY_URL =
+    "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155"
+
+/** 右上角加号菜单：只保留「教务系统」纯网页入口，导入统一走刷新按钮/中间卡片 */
+/** 四标签 + 横向滑动翻页 + 各页内容 */
+@Composable
+fun AcademicOverviewContent(
+    report: AcademicReportData?,
+    plan: CultivationPlan? = null,
+    activeTerm: String? = null,
+    enrollYear: Int? = null,
+    onSelectTerm: (String) -> Unit = {},
+    onOpenImport: () -> Unit = {},
+    emptyRoomReport: EmptyRoomReport? = null,
+    onOpenEmptyRoomQuery: (String, String) -> Unit = { _, _ -> },
+    onPageChanged: (Int) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    // 首页四个信息入口：成绩 / 考试 / 公选学分 / 空教室（原「课程」Tab 已废弃）
+    val tabs = listOf("成绩", "考试", "公选学分", "空教室")
+    val pagerState = rememberPagerState(pageCount = { tabs.size })
+    val scope = rememberCoroutineScope()
+    // 选中态直接由 pager 当前页驱动。
+    // 旧版用「selectedTab ↔ currentPage 双向 LaunchedEffect」：点击第 3/4 个 Tab 时
+    // animateScrollToPage 会经过中间页，currentPage 变化立刻触发 Effect 改写 selectedTab，
+    // 从而取消正在执行的滚动协程，结果只滑到相邻页。现在点击用独立协程、高亮只读当前页。
+    val selectedTab = pagerState.currentPage
+    LaunchedEffect(selectedTab) { onPageChanged(selectedTab) }
+    val cs = MaterialTheme.colorScheme
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // V44：四个 Tab 由「文字 + 下划线」改为胶囊长条（与底部三个导航按钮一致的按钮感）。
+        // Tab 行固定在 Pager 外侧，页面上下滑动/左右翻页时位置不会移动；
+        // 高亮只读 pagerState.currentPage，翻页动画中不会来回闪。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            tabs.forEachIndexed { idx, name ->
+                val selected = selectedTab == idx
+                val bg by animateColorAsState(
+                    targetValue = if (selected) cs.secondaryContainer else Color.Transparent,
+                    label = "tabBg"
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                    label = "tabFg"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .background(bg)
+                        .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = name,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = fg
+                    )
+                }
+            }
+        }
+
+        // 培养方案已改为开发者硬编码并随导入数据自动匹配，不再展示手动添加入口，
+        // 也不在成绩/考试 Tab 显示任何培养方案要求提示。
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            pageSpacing = 0.dp
+        ) { page ->
+            when (tabs[page]) {
+                "成绩" -> GradesTab(
+                    report = report,
+                    onOpenImport = onOpenImport,
+                    enrollYear = enrollYear
+                )
+                "考试" -> ExamsTab(report, activeTerm, onSelectTerm, onOpenImport, enrollYear)
+                "公选学分" -> PublicCreditsTab(report, enrollYear)
+                else -> EmptyRoomTab(
+                    report = emptyRoomReport,
+                    onOpenEmptyRoomQuery = onOpenEmptyRoomQuery
+                )
+            }
+        }
+    }
+}
+
+/** 手动添加培养方案入口卡片 */
+@Composable
+private fun PlanEntryCard(
+    plan: CultivationPlan?,
+    isEmpty: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        ),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (plan == null) "还没有培养方案要求" else "已手动添加培养方案",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = if (plan == null) {
+                        if (isEmpty) "页面暂无数据，可先粘贴培养方案文档解析出要求学分" else "导入数据后可自动匹配；也可手动添加"
+                    } else {
+                        buildString {
+                            if (plan.major.isNotBlank()) append(plan.major)
+                            if (plan.grade.isNotBlank()) append(" ${plan.grade} 级")
+                            plan.totalCredits?.let { append(" · 总学分 ${fmtDouble(it, 1)}") }
+                            plan.publicElective?.let { append(" · 公选 ${fmtDouble(it, 1)}") }
+                            if (isEmpty) append(" · 点此修改")
+                        }.ifBlank { "点此修改或清除" }
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (plan == null) "添加 ›" else "修改 ›",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+/**
+ * 学院比对：解析文本里的学院与教务登录学院不一致时返回警告文案；
+ * 任一为空、或可视为匹配（互含 / 去后缀相同）时返回空串。
+ */
+private fun matchCollegeWarning(text: String, profileCollege: String): String {
+    if (profileCollege.isBlank() || text.isBlank()) return ""
+    val plan = parseCultivationPlan(text) ?: return ""
+    val planCollege = plan.college
+    if (planCollege.isBlank()) return ""
+    val norm = { s: String -> s.removeSuffix("学院").trim() }
+    val a = norm(planCollege); val b = norm(profileCollege)
+    if (a == b || a.contains(b) || b.contains(a)) return ""
+    return "学院不一致：方案标注「$planCollege」，当前账号为「$profileCollege」，请确认是否选错方案。"
+}
+
+/** 手动添加 / 编辑培养方案对话框：选 PDF 或粘贴文档文本 / 规则 JSON 后解析 */
+@Composable
+private fun PlanEditorDialog(
+    current: CultivationPlan?,
+    profileCollege: String = "",
+    onDismiss: () -> Unit,
+    onSave: (String) -> Boolean,
+    onClear: () -> Unit
+) {
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var warn by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    val fileManager = rememberFileManager(
+        FileManagerCallbacks(
+            onFileImported = { bytes, fileName ->
+                if (bytes != null) {
+                    scope.launch {
+                        val extracted = withContext(Dispatchers.IO) { extractPdfText(bytes) }
+                        if (extracted.isNullOrBlank()) {
+                            error = "未能从 $fileName 提取文字（可能是扫描件），请复制文字粘贴到下方。"
+                        } else {
+                            text = extracted
+                            error = ""
+                            warn = matchCollegeWarning(extracted, profileCollege)
+                        }
+                    }
+                }
+            }
+        )
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动添加培养方案", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text(
+                    text = "选择培养方案 PDF，或把文档文字（PDF 复制 / txt）粘贴到下方，也可直接粘贴规则 JSON。" +
+                        "解析后用于公选学分进度；规则结构与后台自动下发一致。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    lineHeight = 19.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                TextButton(
+                    onClick = { fileManager.importFile(listOf("pdf")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("选择培养方案 PDF…") }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it; error = ""
+                        warn = matchCollegeWarning(it, profileCollege)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp),
+                    placeholder = {
+                        Text(
+                            "例：食品科学与工程专业人才培养方案\n总学分 171 分\n通识教育选修 7 学分\n艺术类课程最低 2 学分",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    maxLines = 10
+                )
+                if (error.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(error, style = MaterialTheme.typography.labelSmall, color = FailRed)
+                }
+                if (warn.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(warn, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                }
+                if (current != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = onClear) { Text("清除已保存的方案") }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val plan = parseCultivationPlan(text)
+                if (plan == null) {
+                    error = "没识别出培养方案数字，请检查文本（需含「总学分 / 学分要求」等）"
+                } else {
+                    error = ""
+                    onSave(text)
+                    onDismiss()
+                }
+            }) { Text("解析并保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+/**
+ * 成绩标签页（V20，按概念稿重做，从「选择年级」开始）。
+ *
+ * 结构：选择年级 → 选择学期 → 学期成绩概览卡 → 课程成绩列表（可排序 / 逐条独立展开）。
+ * 所有年级 / 学期均由真实导入数据派生，绝无内置示例分数；无数据显示真实空态。
+ * 配色统一取 MaterialTheme.colorScheme（概览卡用 primary 作底，对齐概念稿的深色卡但随主题走）。
+ */
+@Composable
+private fun GradesTab(
+    report: AcademicReportData?,
+    onOpenImport: () -> Unit = {},
+    enrollYear: Int? = null
+) {
+    val allGrades = report?.grades?.list.orEmpty()
+    val emptyMode = allGrades.isEmpty()
+
+    // V30：没有成绩也保留完整页面结构，只把数字归零；不再用居中大空态挡住功能。
+    val book = remember(allGrades, enrollYear) {
+        if (emptyMode) emptyGradeBook(enrollYear) else buildGradeBook(allGrades)
+    }
+    var selectedYear by remember { mutableStateOf(book.defaultYear) }
+    var selectedTerm by remember { mutableStateOf(book.defaultTerm) }
+    // 数据刷新后重新落到默认年级 / 学期
+    LaunchedEffect(book.signature) {
+        selectedYear = book.defaultYear
+        selectedTerm = book.defaultTerm
+    }
+    // 切年级时自动选该年级最新有数据的学期
+    LaunchedEffect(selectedYear) {
+        val years = book.years.firstOrNull { it.name == selectedYear }
+        if (years != null && years.terms.none { it.name == selectedTerm }) {
+            selectedTerm = years.terms.firstOrNull()?.name.orEmpty()
+        }
+    }
+
+    val year = book.years.firstOrNull { it.name == selectedYear }
+    val term = year?.terms?.firstOrNull { it.name == selectedTerm }
+
+    // 课程排序：默认成绩从高到低，再次点击切到从低到高
+    var sortDesc by remember { mutableStateOf(true) }
+    // 每条课程独立展开，key 用「年级|学期|课程名|序号」确保互不联动
+    var expandedKeys by remember { mutableStateOf(setOf<String>()) }
+
+    // 排序计算必须放在 LazyColumn 外：LazyListScope 的 content lambda 不是 @Composable，
+    // 不能调用 remember / 组合函数（V19 空教室 Tab 已踩过同类坑）。
+    val sortedCourses = remember(term?.courses, sortDesc) {
+        val list = term?.courses.orEmpty()
+        val desc = list.sortedWith(
+            compareByDescending<GradeBookCourse> { it.sortScore }.thenBy { it.name }
+        )
+        if (sortDesc) desc else desc.reversed()
+    }
+
+    val cs = MaterialTheme.colorScheme
+    LazyColumn(
+        state = rememberLazyListState(),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 8.dp,
+            bottom = 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ---------- 选择年级（大一 / 大二 / 大三 / 大四，有数据的才可选） ----------
+        item(key = "year_select") {
+            SectionLabel("选择年级")
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                book.allYearNames.forEach { name ->
+                    val available = book.years.any { it.name == name }
+                    GradePill(
+                        text = name,
+                        selected = name == selectedYear,
+                        enabled = available,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedYear = name }
+                    )
+                }
+            }
+        }
+
+        // ---------- 选择学期（第一 / 第二 / 短学期，按该年级实际有数据的显示） ----------
+        item(key = "term_select") {
+            SectionLabel("选择学期")
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GradeBookTermNames.forEach { name ->
+                    val available = year?.terms?.any { it.name == name } == true
+                    GradePill(
+                        text = name,
+                        selected = name == selectedTerm,
+                        enabled = available,
+                        modifier = Modifier.weight(1f),
+                        onClick = { selectedTerm = name }
+                    )
+                }
+            }
+        }
+
+        if (term == null) {
+            item(key = "term_empty") {
+                EmptyTabView(
+                    title = "该学期暂无成绩",
+                    hint = "切换年级或学期查看，或导入教务系统成绩数据"
+                )
+            }
+        } else {
+            // ---------- 学期成绩概览卡 ----------
+            item(key = "overview") {
+                GradeOverviewCard(term = term)
+            }
+
+            // ---------- 课程成绩标题 + 排序切换 ----------
+            item(key = "course_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "课程成绩",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { sortDesc = !sortDesc }) {
+                        Text(
+                            text = if (sortDesc) "⇅ 成绩从高到低" else "⇅ 成绩从低到高",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.primary
+                        )
+                    }
+                }
+            }
+
+            // ---------- 课程列表（逐条独立展开） ----------
+            sortedCourses.forEachIndexed { idx, course ->
+                val ck = term.name + "|" + course.name + "|" + idx
+                item(key = "course_" + ck) {
+                    GradeBookCourseCard(
+                        course = course,
+                        expanded = expandedKeys.contains(ck),
+                        onToggle = {
+                            expandedKeys = if (expandedKeys.contains(ck)) expandedKeys - ck else expandedKeys + ck
+                        }
+                    )
+                }
+            }
+
+            if (emptyMode) {
+                item(key = "empty_import") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            "数据为空，请点击右上角导入",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.outline
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** V30：无成绩时也展示同一套结构，统计全部为 0 */
+private fun emptyGradeBook(enrollYear: Int?): GradeBook {
+    val names = listOf("大一", "大二", "大三", "大四")
+    val years = names.map { year ->
+        GradeBookYear(
+            name = year,
+            terms = GradeBookTermNames.map { term ->
+                GradeBookTerm(
+                    name = term,
+                    year = year,
+                    average = 0.0,
+                    gpa = 0.0,
+                    credits = 0.0,
+                    courses = emptyList()
+                )
+            }
+        )
+    }
+    val currentYear = Clock.System.now()
+        .toLocalDateTime(TimeZone.currentSystemDefault()).year
+    val idx = enrollYear?.let { (currentYear - it + 1).coerceIn(1, 4) } ?: 1
+    return GradeBook(
+        years = years,
+        allYearNames = names,
+        defaultYear = names[idx - 1],
+        defaultTerm = "第一学期",
+        signature = "empty"
+    )
+}
+
+/** 区块小标题（选择年级 / 选择学期） */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+}
+
+/** 年级 / 学期选择胶囊：选中态填充 primary，禁用态灰显 */
+@Composable
+private fun GradePill(
+    text: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val container = when {
+        !enabled -> cs.surfaceVariant.copy(alpha = 0.35f)
+        selected -> cs.primary
+        else -> cs.surfaceVariant.copy(alpha = 0.7f)
+    }
+    val content = when {
+        !enabled -> cs.outline.copy(alpha = 0.6f)
+        selected -> cs.onPrimary
+        else -> cs.onSurface
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = container,
+        contentColor = content,
+        modifier = modifier
+            .height(48.dp)
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            )
+        }
+    }
+}
+
+/** 学期成绩概览卡（概念稿深绿卡 → 随主题 primary） */
+@Composable
+private fun GradeOverviewCard(term: GradeBookTerm) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "学期成绩概览",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onPrimary.copy(alpha = 0.82f)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = term.year + " · " + term.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimary
+                    )
+                }
+                // 绶带奖章简笔画（主题色描边）
+                MedalSketch(color = cs.onPrimary)
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+            Row {
+                OverviewStat(
+                    label = "平均成绩", value = fmtDouble(term.average, 1), unit = "分",
+                    modifier = Modifier.weight(1f), color = cs.onPrimary
+                )
+                OverviewStat(
+                    label = "学期GPA", value = fmtDouble(term.gpa, 2), unit = "",
+                    modifier = Modifier.weight(1f), color = cs.onPrimary
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Row {
+                OverviewStat(
+                    label = "获得学分", value = fmtDouble(term.credits, 1), unit = "",
+                    modifier = Modifier.weight(1f), color = cs.onPrimary
+                )
+                OverviewStat(
+                    label = "课程门数", value = term.courses.size.toString(), unit = "",
+                    modifier = Modifier.weight(1f), color = cs.onPrimary
+                )
+            }
+        }
+    }
+}
+
+/** 概览卡里的单个统计项 */
+@Composable
+private fun OverviewStat(
+    label: String, value: String, unit: String,
+    modifier: Modifier = Modifier, color: Color
+) {
+    Column(modifier = modifier) {
+        Text(text = label, style = MaterialTheme.typography.labelMedium, color = color.copy(alpha = 0.82f))
+        Spacer(modifier = Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(text = value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = color)
+            if (unit.isNotBlank()) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(text = unit, style = MaterialTheme.typography.labelMedium, color = color.copy(alpha = 0.82f))
+            }
+        }
+    }
+}
+
+/** 绶带奖章简笔画：手绘线稿，跟随主题前景色 */
+@Composable
+private fun MedalSketch(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(34.dp)) {
+        val stroke = Stroke(width = 2.dp.toPx())
+        val cx = size.width / 2f
+        val cy = size.height * 0.46f
+        val r = size.minDimension * 0.22f
+        // 双绶带
+        drawLine(color, Offset(cx - r * 0.7f, cy + r * 0.6f), Offset(cx - r * 1.3f, size.height * 0.96f), stroke.width, stroke.cap)
+        drawLine(color, Offset(cx + r * 0.7f, cy + r * 0.6f), Offset(cx + r * 1.3f, size.height * 0.96f), stroke.width, stroke.cap)
+        // 圆章
+        drawCircle(color, radius = r, center = Offset(cx, cy), style = stroke)
+        // 星心
+        drawCircle(color, radius = r * 0.3f, center = Offset(cx, cy), style = stroke)
+    }
+}
+
+/** 概念稿课程卡：课程名 + 类别标签 + 学分 + 分数 + 圆形展开钮 + 底部成绩进度条 */
+@Composable
+private fun GradeBookCourseCard(
+    course: GradeBookCourse,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceVariant.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = course.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = cs.primaryContainer.copy(alpha = 0.7f),
+                            contentColor = cs.onPrimaryContainer
+                        ) {
+                            Text(
+                                text = course.category.ifBlank { "课程" },
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = fmtDouble(course.credit, 1) + " 学分",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // 中间圆形展开钮（概念稿样式）
+                Surface(
+                    shape = CircleShape,
+                    color = cs.surface,
+                    contentColor = cs.primary,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .padding(horizontal = 10.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggle)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = vectorResource(Res.drawable.arrow_drop_down_24px),
+                            contentDescription = if (expanded) "收起课程详情" else "展开课程详情",
+                            modifier = Modifier.size(22.dp).rotate(if (expanded) 180f else 0f)
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = course.score.ifBlank { "—" },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (course.passed) cs.primary else FailRed
+                    )
+                    Text(text = "成绩", style = MaterialTheme.typography.labelSmall, color = cs.outline)
+                }
+            }
+
+            // 底部成绩进度条（按分数比例，主题色）
+            Spacer(modifier = Modifier.height(12.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(cs.outline.copy(alpha = 0.2f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(course.progress.coerceIn(0f, 1f))
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (course.passed) cs.primary else FailRed)
+                )
+            }
+
+            // 展开详情：绩点 / 状态（逐条独立，与其他课程无关）
+            if (expanded) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        text = "绩点 " + fmtDouble(course.gradePoint, 2),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (course.score.isBlank()) "未修读" else if (course.passed) "已通过" else "未通过",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (course.passed) cs.primary else FailRed
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 学期匹配：未选（key 空）视为全部；优先按 xn/xq 精确匹配，缺字段时按学期文本兜底。
+ */
+private fun termMatches(
+    activeTerm: String?,
+    terms: List<TermOption>,
+    xn: String,
+    xq: String,
+    termLabel: String
+): Boolean {
+    if (activeTerm.isNullOrBlank()) return true
+    val opt = terms.firstOrNull { "${it.xn}|${it.xqm}" == activeTerm } ?: return true
+    if (xn.isNotBlank() && xq.isNotBlank()) {
+        return xn == opt.xn && xq == opt.xqm
+    }
+    if (opt.xn.isNotBlank() && termLabel.isNotBlank()) {
+        return termLabel.contains(opt.xn)
+    }
+    return true
+}
+
+/** 学期切换下拉 */
+@Composable
+private fun TermSelector(
+    terms: List<TermOption>,
+    activeTerm: String?,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val current = activeTerm?.let { key -> terms.firstOrNull { "${it.xn}|${it.xqm}" == key } }
+        ?: terms.firstOrNull()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("学期", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+        Spacer(modifier = Modifier.width(10.dp))
+        Box {
+            TextButton(onClick = { expanded = true }) {
+                Text(current?.label.orEmpty().ifBlank { "全部学期" })
+            }
+            androidx.compose.material3.DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                terms.forEach { t ->
+                    val key = "${t.xn}|${t.xqm}"
+                    DropdownMenuItem(
+                        text = { Text(t.label) },
+                        onClick = { onSelect(key); expanded = false }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 空教室标签页（V18，替换原「课程」Tab）。
+ *
+ * 布局对齐参考设计：查询日期 → 选择教学楼（三选一）→ 当前楼标题 + 状态徽章 +
+ * 五个时间段卡片（时段名 / 时间 / 空闲数 / 查看教室 / 进度条）。
+ * 配色全部取自 MaterialTheme.colorScheme，跟随软件主题与深浅色，不写死绿色。
+ */
+/** 一次批量导入形成的缓存时间段（center 为导入时选的日期） */
+private data class EmptyRoomCacheWindow(
+    val center: String,
+    val start: String,
+    val end: String,
+    val hasToday: Boolean
+)
+
+/** 旧版缓存没有 batchCenter 时，用区间起点 +7 天反推一个中心 */
+private fun EmptyRoomCacheWindow.centerDate(): LocalDate =
+    if (center == "__legacy__") LocalDate.parse(start).plus(DatePeriod(days = 7))
+    else LocalDate.parse(center)
+
+/**
+ * V29：新导入的 ±7 天区间若与已缓存区间重叠，把中心顺延/前移到相邻的 15 天中点。
+ * 例：已缓存 12/01–12/15，选 12/16 → 新区间会与 12/01–12/15 重叠，改为以 12/23 为中心，
+ * 新区间 12/16–12/30，既不重叠，也仍然包含用户想看的 12/16。
+ */
+private fun normalizeEmptyRoomCenter(
+    date: LocalDate,
+    windows: List<EmptyRoomCacheWindow>
+): LocalDate {
+    var center = date
+    repeat(windows.size + 2) {
+        val start = center.plus(DatePeriod(days = -7))
+        val end = center.plus(DatePeriod(days = 7))
+        val overlaps = windows.filter {
+            start <= LocalDate.parse(it.end) && end >= LocalDate.parse(it.start)
+        }
+        if (overlaps.isEmpty()) return center
+        val first = overlaps.minByOrNull { LocalDate.parse(it.start) } ?: return center
+        val last = overlaps.maxByOrNull { LocalDate.parse(it.end) } ?: return center
+        center = if (center <= first.centerDate()) {
+            LocalDate.parse(first.start).plus(DatePeriod(days = -8))
+        } else {
+            LocalDate.parse(last.end).plus(DatePeriod(days = 8))
+        }
+    }
+    return center
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EmptyRoomTab(
+    report: EmptyRoomReport?,
+    onOpenEmptyRoomQuery: (String, String) -> Unit = { _, _ -> }
+) {
+    val cs = MaterialTheme.colorScheme
+    val today = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+
+    // V19：彻底移除预览数据兜底。没有真实查询结果时显示空态，
+    // 绝不展示虚假的空闲教室数字，避免误导。
+    val reportData = report?.takeIf { it.days.isNotEmpty() || it.buildings.isNotEmpty() }
+
+    var selectedBuilding by remember { mutableStateOf("zhonghai") }
+    var selectedDate by remember { mutableStateOf(today) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var expandedSlots by remember { mutableStateOf(setOf<String>()) }
+    val listState = rememberLazyListState()
+
+    // V28：一次登录导入多天，切换日期时直接读缓存；旧版单日期报告也能兼容。
+    val selectedDateText = selectedDate.toString()
+    val dayData: EmptyRoomDay? = reportData?.days?.firstOrNull { it.date == selectedDateText }
+        ?: reportData?.takeIf { it.date == selectedDateText && it.buildings.isNotEmpty() }?.let {
+            EmptyRoomDay(date = it.date, weekInfo = it.weekInfo, buildings = it.buildings)
+        }
+    val todayText = today.toString()
+    val cacheWindows = remember(reportData, todayText) {
+        val days = reportData?.days.orEmpty()
+        if (days.isEmpty()) {
+            emptyList()
+        } else {
+            days.groupBy { it.batchCenter.ifBlank { "__legacy__" } }
+                .map { (center, list) ->
+                    EmptyRoomCacheWindow(
+                        center = center,
+                        start = list.minOf { it.date },
+                        end = list.maxOf { it.date },
+                        hasToday = list.any { it.date == todayText }
+                    )
+                }
+                .sortedBy { it.start }
+        }
+    }
+    var showCacheLimitDialog by remember { mutableStateOf(false) }
+    var pendingQueryDate by remember { mutableStateOf<String?>(null) }
+    var pendingOriginalDate by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteCenter by remember { mutableStateOf<String?>(null) }
+
+    // 无数据时仍展示固定的三栋楼选择卡（slots 为空），保证界面可操作
+    val building = dayData?.buildings?.firstOrNull { it.key == selectedBuilding }
+        ?: dayData?.buildings?.firstOrNull()
+        ?: EMPTY_ROOM_BUILDINGS.first()
+
+    // p1 样式日历弹窗：年份 + 月日周几标题、日历网格、取消 / 确定。
+    // 配色取 MaterialTheme，跟随软件主题，不写死绿色。
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = selectedDate.atStartOfDayIn(TimeZone.UTC).toEpochMilliseconds()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    datePickerState.selectedDateMillis?.let { ms ->
+                        selectedDate = Instant.fromEpochMilliseconds(ms)
+                            .toLocalDateTime(TimeZone.UTC).date
+                        expandedSlots = emptySet()
+                    }
+                    showDatePicker = false
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("取消") }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                showModeToggle = false
+            )
+        }
+    }
+
+    // V29：点刷新时先处理区间重叠，再检查缓存时间段数量。
+    // - 所选日期已在某段内：刷新原段（用该段中心），避免产生重叠碎片；
+    // - 所选日期在段外但与某段 ±7 天重叠：中心顺延/前移到相邻中点；
+    // - 已满两个且需要新增第三段：弹窗让用户删除旧段或保留新增。
+    val requestRefresh: () -> Unit = {
+        val coveredWindow = cacheWindows.firstOrNull {
+            selectedDateText >= it.start && selectedDateText <= it.end
+        }
+        val importCenter = coveredWindow?.centerDate()
+            ?: normalizeEmptyRoomCenter(selectedDate, cacheWindows)
+        val importText = importCenter.toString()
+        if (importText != selectedDateText) {
+            ToastManager.show(
+                "与已缓存时间段重叠，本次按 $importText 为中心导入（仍包含 $selectedDateText）"
+            )
+        }
+        if (reportData != null && cacheWindows.size >= 2 && coveredWindow == null) {
+            pendingOriginalDate = selectedDateText
+            pendingQueryDate = importText
+            pendingDeleteCenter = cacheWindows.firstOrNull { !it.hasToday }?.center
+            showCacheLimitDialog = true
+        } else {
+            onOpenEmptyRoomQuery(importText, "auto")
+        }
+    }
+
+    if (showCacheLimitDialog) {
+        val deletable = cacheWindows.filter { !it.hasToday }
+        val windowText = cacheWindows.joinToString("、") { "${it.start} — ${it.end}" }
+        AlertDialog(
+            onDismissRequest = { showCacheLimitDialog = false },
+            title = { Text("缓存时间段已满") },
+            text = {
+                Column {
+                    val original = pendingOriginalDate
+                    val center = pendingQueryDate
+                    if (original != null && center != null && original != center) {
+                        Text(
+                            "所选 $original 与已缓存区间重叠，本次改为以 $center 为中心导入" +
+                                "（新区间 15 天，仍包含 $original）。"
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                    Text(
+                        "当前已缓存 ${cacheWindows.size} 个时间段：$windowText。" +
+                            "再导入 ${pendingQueryDate ?: ""} 前后 7 天会超过两个。"
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("选择要删除的旧时间段：", fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    deletable.forEach { w ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { pendingDeleteCenter = w.center }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = pendingDeleteCenter == w.center,
+                                onClick = { pendingDeleteCenter = w.center }
+                            )
+                            Text("${w.start} — ${w.end}")
+                        }
+                    }
+                    if (deletable.isEmpty()) {
+                        Text(
+                            "没有可删除的时间段（今天所在时间段受保护）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (cacheWindows.any { it.hasToday }) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            "今天 $todayText 所在的时间段会优先保留，不在此处删除。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = pendingDeleteCenter != null,
+                    onClick = {
+                        val date = pendingQueryDate
+                        val center = pendingDeleteCenter
+                        if (date != null && center != null) {
+                            showCacheLimitDialog = false
+                            onOpenEmptyRoomQuery(date, "drop:$center")
+                        }
+                    }
+                ) { Text("删除并导入") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val date = pendingQueryDate
+                        if (date != null) {
+                            showCacheLimitDialog = false
+                            onOpenEmptyRoomQuery(date, "keepAll")
+                        }
+                    }) { Text("保留并新增") }
+                    TextButton(onClick = { showCacheLimitDialog = false }) { Text("取消") }
+                }
+            }
+        )
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 8.dp,
+            bottom = 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ---------- 查询日期（点开 Material 日历弹窗） ----------
+        item(key = "date") {
+            Column {
+                Text(
+                    text = "查询日期",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.outline,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(cs.surfaceVariant.copy(alpha = 0.5f))
+                        .clickable { showDatePicker = true }
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = vectorResource(Res.drawable.calendar_today_24px),
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        text = shortYmdDate(selectedDate),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = vectorResource(Res.drawable.arrow_drop_down_24px),
+                        contentDescription = "选择日期",
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
+
+        // ---------- 选择教学楼 ----------
+        item(key = "buildings") {
+            Column {
+                Text(
+                    text = "选择教学楼",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    modifier = Modifier.padding(start = 2.dp, bottom = 12.dp)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    EMPTY_ROOM_BUILDINGS.forEach { b ->
+                        val selected = b.key == building.key
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (selected) cs.primary else cs.surfaceVariant.copy(alpha = 0.55f)
+                                )
+                                .clickable {
+                                    selectedBuilding = b.key
+                                    expandedSlots = emptySet()
+                                }
+                                .padding(vertical = 14.dp)
+                        ) {
+                            BuildingSketchIcon(
+                                tint = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = b.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) cs.onPrimary else cs.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- 分隔线 ----------
+        item(key = "divider") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(cs.outlineVariant.copy(alpha = 0.6f))
+            )
+        }
+
+        // ---------- 当前楼标题 ----------
+        item(key = "header") {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = building.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    // V44：去掉右上角「刷新数据」按钮，空教室数据统一从「数据导入 / 数据同步中心」同步
+                }
+                if (reportData == null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "数据为空，请点击右上角导入",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.outline
+                    )
+                }
+                if (reportData != null && dayData == null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "所选 $selectedDateText 不在已缓存范围，重新同步会导入该日期前后 7 天",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.error
+                    )
+                }
+            }
+        }
+
+        // ---------- 各时间段卡片（各自独立展开） ----------
+        if (dayData != null) {
+            building.slots.forEach { slot ->
+                item(key = "slot_" + building.key + "_" + slot.key) {
+                    EmptyRoomSlotCard(
+                        slot = slot,
+                        expanded = expandedSlots.contains(building.key + "_" + slot.key),
+                        onToggle = {
+                            val k = building.key + "_" + slot.key
+                            expandedSlots = if (expandedSlots.contains(k)) {
+                                expandedSlots - k
+                            } else {
+                                expandedSlots + k
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 单个时间段卡片：时段名 / 时间 / 空闲数 / 查看教室 / 进度条 */
+@Composable
+private fun EmptyRoomSlotCard(
+    slot: EmptyRoomSlot,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val fraction = if (slot.totalCount > 0) {
+        (slot.freeCount.toFloat() / slot.totalCount.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, cs.outlineVariant.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
+        colors = CardDefaults.cardColors(containerColor = cs.surface),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = slot.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface
+                    )
+                    // V30：去掉「早八」下方的时间段小字，只保留时段名与空闲数
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = slot.freeCount.toString(),
+                            style = MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.primary
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "间空闲",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.clickable(onClick = onToggle),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (expanded) "收起教室" else "查看教室",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                        Icon(
+                            imageVector = vectorResource(Res.drawable.arrow_drop_down_24px),
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(cs.surfaceVariant)
+            ) {
+                if (fraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(cs.primary)
+                    )
+                }
+            }
+            if (expanded) {
+                Spacer(modifier = Modifier.height(14.dp))
+                if (slot.rooms.isEmpty()) {
+                    Text(
+                        text = "该时段暂无空闲教室",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.outline
+                    )
+                } else {
+                    // 两列网格排布，利用右侧空白；每行两间教室
+                    val rows = slot.rooms.chunked(2)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rows.forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                pair.forEach { room ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = cs.primaryContainer.copy(alpha = 0.45f),
+                                        contentColor = cs.onPrimaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = room,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 日期显示格式 YY/MM/DD（年份在前，如「26/12/08」） */
+private fun shortYmdDate(d: LocalDate): String {
+    fun p(v: Int) = v.toString().padStart(2, '0')
+    return "${p(d.year % 100)}/${p(d.monthNumber)}/${p(d.dayOfMonth)}"
+}
+
+/**
+ * 教学楼简笔画图标：一根旗杆的教学楼轮廓（阶梯屋顶 + 窗格 + 门）。
+ * 用 Canvas 以线条描边绘制，颜色取 tint，跟随主题，替代原学士帽图标。
+ */
+@Composable
+private fun BuildingSketchIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = (w * 0.055f).coerceAtLeast(1.4f)
+        // 楼体（下方矩形）
+        val bodyTop = h * 0.42f
+        drawRect(
+            color = tint,
+            topLeft = Offset(w * 0.16f, bodyTop),
+            size = Size(w * 0.68f, h * 0.46f),
+            style = Stroke(width = stroke)
+        )
+        // 阶梯屋顶：中间高、两侧低的折线
+        val roof = Path().apply {
+            moveTo(w * 0.10f, bodyTop)
+            lineTo(w * 0.28f, h * 0.30f)
+            lineTo(w * 0.72f, h * 0.30f)
+            lineTo(w * 0.90f, bodyTop)
+        }
+        drawPath(roof, color = tint, style = Stroke(width = stroke))
+        // 旗杆
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.50f, h * 0.30f),
+            end = Offset(w * 0.50f, h * 0.12f),
+            strokeWidth = stroke
+        )
+        // 小旗
+        val flag = Path().apply {
+            moveTo(w * 0.50f, h * 0.12f)
+            lineTo(w * 0.68f, h * 0.17f)
+            lineTo(w * 0.50f, h * 0.22f)
+            close()
+        }
+        drawPath(flag, color = tint)
+        // 两扇窗
+        val winW = w * 0.13f
+        val winH = h * 0.13f
+        drawRect(
+            color = tint,
+            topLeft = Offset(w * 0.26f, h * 0.52f),
+            size = Size(winW, winH),
+            style = Stroke(width = stroke * 0.8f)
+        )
+        drawRect(
+            color = tint,
+            topLeft = Offset(w * 0.61f, h * 0.52f),
+            size = Size(winW, winH),
+            style = Stroke(width = stroke * 0.8f)
+        )
+        // 门
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.44f, h * 0.88f),
+            end = Offset(w * 0.44f, h * 0.70f),
+            strokeWidth = stroke
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.56f, h * 0.88f),
+            end = Offset(w * 0.56f, h * 0.70f),
+            strokeWidth = stroke
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.44f, h * 0.70f),
+            end = Offset(w * 0.56f, h * 0.70f),
+            strokeWidth = stroke
+        )
+    }
+}
+
+private fun weekdayCn(d: LocalDate): String = when (d.dayOfWeek.isoDayNumber) {
+    1 -> "周一"; 2 -> "周二"; 3 -> "周三"; 4 -> "周四"
+    5 -> "周五"; 6 -> "周六"; 7 -> "周日"
+    else -> ""
+}
+
+// ==================== 成绩概念稿（V20）数据模型 ====================
+// 数据源仍为适配脚本保存的 AcademicReportData.grades.list（GradeItem），
+// 这里只做内存派生，得到「年级 → 学期 → 课程」三级结构，供概念稿 UI 直接消费。
+
+/** 年级 / 学期选择器固定展示的学期项 */
+private val GradeBookTermNames = listOf("第一学期", "第二学期", "短学期")
+
+/** 概念稿课程卡：单条成绩 */
+private data class GradeBookCourse(
+    val name: String,
+    val category: String,
+    val credit: Double,
+    val score: String,
+    val gradePoint: Double,
+    val passed: Boolean,
+    /** 排序 / 进度条用的数值分（等级制已折算） */
+    val sortScore: Double,
+    /** 进度条比例 0..1 */
+    val progress: Float
+)
+
+/** 概念稿学期：一个年级下的一个学期 */
+private data class GradeBookTerm(
+    val name: String,
+    val year: String,
+    val average: Double,
+    val gpa: Double,
+    val credits: Double,
+    val courses: List<GradeBookCourse>
+)
+
+/** 概念稿年级 */
+private data class GradeBookYear(
+    val name: String,
+    val terms: List<GradeBookTerm>
+)
+
+/** 概念稿整本成绩册 */
+private data class GradeBook(
+    val years: List<GradeBookYear>,
+    val allYearNames: List<String>,
+    val defaultYear: String,
+    val defaultTerm: String,
+    /** 数据指纹，变化时让 UI 重新落到默认选中项 */
+    val signature: String
+)
+
+/** 等级制成绩折算为数值（仅用于排序 / 进度条，展示仍用原始文本） */
+private fun gradeLevelScore(text: String): Double = when (text.trim()) {
+    "优秀" -> 95.0
+    "良好" -> 85.0
+    "中等" -> 75.0
+    "及格", "合格", "通过" -> 65.0
+    else -> 0.0
+}
+
+/**
+ * 从真实成绩记录派生「年级 → 学期 → 课程」结构。
+ * 年级沿用 groupGradesByTerm 的「按位置生成」规则（最下面 = 大一上）；
+ * 学期由年级标签末字（上/下/短）映射；统计值全部来自真实 GradeItem，不内置任何示例分数。
+ */
+private fun buildGradeBook(grades: List<GradeItem>): GradeBook {
+    val groups = groupGradesByTerm(grades) // 从新到旧
+    val byYear = LinkedHashMap<String, MutableList<GradeTermGroup>>()
+    for (g in groups) {
+        val yearName = Regex("(大[一二三四五六七八九十]+)")
+            .find(g.gradeLabel)?.groupValues?.get(1) ?: "其他"
+        byYear.getOrPut(yearName) { mutableListOf() }.add(g)
+    }
+    val years = byYear.map { (yearName, gs) ->
+        val terms = gs.map { g ->
+            val termName = when {
+                g.gradeLabel.endsWith("上") -> "第一学期"
+                g.gradeLabel.endsWith("下") -> "第二学期"
+                else -> "短学期"
+            }
+            val courses = g.items.map { item ->
+                val numeric = item.score.trim().toDoubleOrNull() ?: gradeLevelScore(item.score)
+                GradeBookCourse(
+                    name = item.course,
+                    category = item.type.ifBlank { item.module },
+                    credit = item.credit,
+                    score = item.score,
+                    gradePoint = item.gradePoint,
+                    passed = item.passed,
+                    sortScore = numeric,
+                    progress = (numeric / 100.0).toFloat().coerceIn(0f, 1f)
+                )
+            }
+            val numericScores = g.items.mapNotNull { it.score.trim().toDoubleOrNull() }
+            val gpas = g.items.map { it.gradePoint }.filter { it > 0.0 }
+            GradeBookTerm(
+                name = termName,
+                year = yearName,
+                average = if (numericScores.isNotEmpty()) numericScores.average() else 0.0,
+                gpa = if (gpas.isNotEmpty()) gpas.average() else 0.0,
+                credits = g.items.sumOf { it.credit },
+                courses = courses
+            )
+        }
+        GradeBookYear(yearName, terms)
+    }
+    val baseYears = listOf("大一", "大二", "大三", "大四")
+    val allYears = baseYears + years.map { it.name }.filterNot { it in baseYears }
+    return GradeBook(
+        years = years,
+        allYearNames = allYears,
+        defaultYear = years.firstOrNull()?.name ?: "",
+        defaultTerm = years.firstOrNull()?.terms?.firstOrNull()?.name ?: "",
+        signature = grades.joinToString("|") { it.term + ":" + it.course + ":" + it.score }
+    )
+}
+
+/** 成绩按学期分组后的「夹层」数据 */
+private data class GradeTermGroup(
+    val key: String,
+    val termText: String,
+    val gradeLabel: String,
+    val termNo: Int,
+    val isCurrent: Boolean,
+    val sortKey: Int,
+    val items: List<GradeItem>
+)
+
+/**
+ * 从常见学期文本解析（学年起点, 学期序号）。
+ * 兼容 "2024.1" / "2024.2" / "2024-2025 1" / "2024-2025学年第1学期" 等写法。
+ */
+private fun parseGradeTerm(t: String): Pair<Int, Int> {
+    val year = Regex("(20\\d{2})").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val dot = Regex("""20\d{2}\s*[.．]\s*([123])(?!\d)""").find(t)
+    // 去掉 "2024-2025" 这类学年串，避免把其中的数字误判成学期号
+    val rest = t.replace(Regex("""20\d{2}\s*[-－–—]\s*20\d{2}"""), " ")
+    val termByCn = Regex("""第\s*([123])\s*学期""").find(rest)
+    val termByNum = Regex("""(?:^|\s)([123])(?:\s|$)""").find(rest)
+    val no = when {
+        dot != null -> dot.groupValues[1].toIntOrNull() ?: 1
+        termByCn != null -> termByCn.groupValues[1].toIntOrNull() ?: 1
+        rest.contains("下学期") || rest.contains("第二学期") || rest.contains("下") -> 2
+        rest.contains("短学期") || rest.contains("第三学期") -> 3
+        termByNum != null -> termByNum.groupValues[1].toIntOrNull() ?: 1
+        else -> 1
+    }
+    return year to no.coerceIn(1, 3)
+}
+
+/**
+ * 按「位置」直接生成年级标签，不依赖学号入学年份或学期文本：
+ * 排在最下面（最早）的一层恒为「大一上」，往上依次 大一下 / 大二上 / 大二下 …
+ * 每两层升一个年级，奇数位为上学期、偶数位为下学期。
+ */
+private fun gradeLabelByPosition(bottomIndex: Int): String {
+    val cn = arrayOf("一", "二", "三", "四", "五", "六", "七", "八")
+    val gradeNo = bottomIndex / 2 + 1
+    val g = cn.getOrNull(gradeNo - 1) ?: gradeNo.toString()
+    return "大$g" + if (bottomIndex % 2 == 0) "上" else "下"
+}
+
+/** 按学期分组并从新到旧排序；年级标签一律按位置生成（最下 = 大一上） */
+private fun groupGradesByTerm(grades: List<GradeItem>): List<GradeTermGroup> {
+    if (grades.isEmpty()) return emptyList()
+    val buckets = LinkedHashMap<String, MutableList<GradeItem>>()
+    for (g in grades) {
+        val key = g.term.ifBlank { "未标注学期" }
+        buckets.getOrPut(key) { mutableListOf() }.add(g)
+    }
+    val sorted = buckets.map { (key, list) ->
+        val (year, no) = parseGradeTerm(key)
+        GradeTermGroup(
+            key = key,
+            termText = key,
+            gradeLabel = "",
+            termNo = no,
+            isCurrent = false,
+            sortKey = year * 10 + no,
+            items = list
+        )
+    }.sortedByDescending { it.sortKey }
+    val last = sorted.size - 1
+    return sorted.mapIndexed { idx, g ->
+        g.copy(
+            gradeLabel = gradeLabelByPosition(last - idx),
+            isCurrent = idx == 0
+        )
+    }
+}
+
+/** 单个学期的折叠夹层：点标题展开/收起该学期各学科分数 */
+@Composable
+private fun GradeTermSection(
+    group: GradeTermGroup,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Card(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            ),
+            shape = MaterialTheme.shapes.medium
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.gradeLabel.ifBlank { "第${group.termNo}学期" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = buildString {
+                            append(group.termText)
+                            append(" · ").append(group.items.size).append(" 门")
+                            val gps = group.items.map { it.gradePoint }.filter { it > 0.0 }
+                            if (gps.isNotEmpty()) {
+                                append(" · 平均绩点 ").append(fmtDouble(gps.average(), 2))
+                            }
+                            // 最上面一层是本学期，只在副标题里轻量标注，不加深、不做高亮徽章
+                            if (group.isCurrent) append(" · 现学期")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                Text(
+                    text = if (expanded) "收起 ▲" else "展开 ▼",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                group.items.forEach { g -> GradeRow(g, showTerm = false) }
+            }
+        }
+    }
+}
+
+/** 单条成绩行。分组夹层内不再重复显示学期文字 */
+@Composable
+private fun GradeRow(g: GradeItem, showTerm: Boolean = true) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        ),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = g.course,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = buildString {
+                        if (showTerm && g.term.isNotBlank()) append(g.term).append(" · ")
+                        append("学分 ").append(fmtDouble(g.credit, 1))
+                        append(" · 绩点 ").append(fmtDouble(g.gradePoint, 2))
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = g.score.ifBlank { "—" },
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (g.passed) MaterialTheme.colorScheme.onSurface else FailRed
+                )
+                GradeStatusTag(g)
+            }
+        }
+    }
+}
+
+/** 成绩状态标签：已通过 / 修读中 / 未修读 */
+@Composable
+private fun GradeStatusTag(g: GradeItem) {
+    val (text, bg, fg) = when {
+        g.score.isBlank() && !g.passed -> Triple("未修读", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.outline)
+        g.passed -> Triple("已通过", MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), MaterialTheme.colorScheme.primary)
+        else -> Triple("修读中", MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f), MaterialTheme.colorScheme.onSecondaryContainer)
+    }
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = bg,
+        modifier = Modifier.padding(top = 3.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/** 单门课程学分明细行 */
+@Composable
+private fun CourseCreditRow(c: CourseCreditItem) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        ),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = c.course.ifBlank { c.code.ifBlank { "未命名课程" } },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = buildString {
+                        if (c.code.isNotBlank()) append(c.code).append(" · ")
+                        if (c.nature.isNotBlank()) append(c.nature)
+                        if (c.module.isNotBlank()) append(" · ").append(c.module)
+                        if (c.category.isNotBlank()) append(" · ").append(c.category)
+                        if (c.teacher.isNotBlank()) append(" · ").append(c.teacher)
+                    }.ifBlank { "选课记录" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${fmtDouble(c.credit, 1)} 学分",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (c.term.isNotBlank()) {
+                    Text(
+                        text = c.term,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 考试标签页 */
+@Composable
+private fun ExamsTab(
+    report: AcademicReportData?,
+    activeTerm: String?,
+    onSelectTerm: (String) -> Unit,
+    onOpenImport: () -> Unit = {},
+    enrollYear: Int? = null
+) {
+    val allExams = report?.exams.orEmpty()
+    val termList = report?.terms.orEmpty()
+    val exams = allExams.filter { termMatches(activeTerm, termList, "", "", it.term) }
+
+    // V30：无考试也保留完整结构（下一场空卡 + 共 0 场 + 筛选 + 导入），
+    // 不再用居中大空态替换整页；统计数字自然归零。
+
+    // 精确「现在」（设备本地时区），用于状态判定与倒计时，不写死日期
+    val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+    val allViews = remember(exams, now.date.toString(), now.hour, now.minute) {
+        buildExamViews(exams, now)
+    }
+
+    // 筛选：全部 / 待考试 / 已结束（进行中归入待考试）
+    // V30：默认打开「待考试」，不再默认「全部」
+    var filter by remember { mutableStateOf(ExamFilter.Upcoming) }
+    // 每条考试卡独立展开（key = 课程|日期|时段，互不联动）
+    var expandedKeys by remember { mutableStateOf(setOf<String>()) }
+
+    val next = allViews.firstOrNull { it.isNext }
+    val filtered = when (filter) {
+        ExamFilter.All -> allViews
+        ExamFilter.Upcoming -> allViews.filter {
+            it.status == ExamViewStatus.Upcoming || it.status == ExamViewStatus.Ongoing || it.status == ExamViewStatus.Undated
+        }
+        ExamFilter.Finished -> allViews.filter { it.status == ExamViewStatus.Finished }
+    }.let { list ->
+        // V30：全部 / 已结束按日期从新到旧（2026 → 2024）；待考试仍按最近优先
+        if (filter == ExamFilter.Upcoming) {
+            list.sortedWith(
+                compareBy<ExamView> { it.date ?: LocalDate(9999, 12, 31) }
+                    .thenBy { it.startText.ifBlank { "99:99" } }
+                    .thenBy { it.item.course }
+            )
+        } else {
+            list.sortedWith(
+                compareByDescending<ExamView> { it.date ?: LocalDate(1, 1, 1) }
+                    .thenByDescending { it.startText.ifBlank { "00:00" } }
+                    .thenByDescending { it.item.course }
+            )
+        }
+    }
+
+    // 按「年月」分组 → 月内按日期分组，同日课程归入同一天（时间轴左列）
+    val monthGroups = remember(filtered, filter) {
+        filtered.groupBy { v ->
+            v.date?.let { "${it.year}年${it.monthNumber}月" } ?: "时间待公布"
+        }.map { (month, list) ->
+            val byDay = LinkedHashMap<LocalDate?, MutableList<ExamView>>()
+            list.forEach { byDay.getOrPut(it.date) { mutableListOf() }.add(it) }
+            val days = byDay.map { (day, items) ->
+                ExamDayGroup(day, items.sortedBy { it.startText.ifBlank { "99:99" } })
+            }.sortedWith(
+                if (filter == ExamFilter.Upcoming) {
+                    compareBy { it.date ?: LocalDate(9999, 12, 31) }
+                } else {
+                    compareByDescending { it.date ?: LocalDate(1, 1, 1) }
+                }
+            )
+            month to days
+        }
+    }
+
+    LazyColumn(
+        state = rememberLazyListState(),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 8.dp,
+            bottom = 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // ---------- 下一场考试卡（主题色深卡，醒目） ----------
+        item(key = "next_exam") {
+            if (next != null) NextExamHeroCard(next) else NextExamEmptyCard()
+        }
+
+        // ---------- 考试安排标题 + 场次数 ----------
+        item(key = "list_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "考试安排",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                ) {
+                    Text(
+                        text = "共 ${allViews.size} 场",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        // ---------- 状态筛选 Segmented Control ----------
+        item(key = "filter") {
+            ExamFilterBar(current = filter, onSelect = { filter = it })
+        }
+
+        // ---------- 时间轴列表 ----------
+        if (filtered.isEmpty()) {
+            item(key = "filter_empty") {
+                EmptyTabView(
+                    title = when (filter) {
+                        ExamFilter.Upcoming -> "暂无待考试安排"
+                        ExamFilter.Finished -> "暂无已结束考试"
+                        ExamFilter.All -> "暂无考试安排"
+                    },
+                    hint = if (allExams.isEmpty()) {
+                        "数据为空，请点击右上角导入"
+                    } else {
+                        "切换上方筛选查看其他考试"
+                    }
+                )
+            }
+        } else {
+            monthGroups.forEach { (month, days) ->
+                item(key = "month_" + month) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = vectorResource(Res.drawable.calendar_today_24px),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = month,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                days.forEach { group ->
+                    item(key = "day_" + (group.date?.toString() ?: "undated")) {
+                        ExamTimelineRow(
+                            group = group,
+                            expandedKeys = expandedKeys,
+                            onToggle = { key ->
+                                expandedKeys = if (expandedKeys.contains(key)) expandedKeys - key else expandedKeys + key
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ---------- 底部：数据来源 / 更新时间 / 刷新 ----------
+        item(key = "footer") {
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "数据来源：教务系统" + if (report?.savedAt.isNullOrBlank()) "" else " · 更新于 ${report?.savedAt}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "需要更新数据请点击右上角导入",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+        }
+    }
+}
+
+/** 考试筛选枚举 */
+private enum class ExamFilter { All, Upcoming, Finished }
+
+/** 时间轴「同一天」分组 */
+private data class ExamDayGroup(
+    val date: LocalDate?,
+    val items: List<ExamView>
+)
+
+/** 横向 Segmented Control：全部 / 待考试 / 已结束 */
+@Composable
+private fun ExamFilterBar(current: ExamFilter, onSelect: (ExamFilter) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val items = listOf(
+        ExamFilter.All to "全部",
+        ExamFilter.Upcoming to "待考试",
+        ExamFilter.Finished to "已结束"
+    )
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cs.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(4.dp)) {
+            items.forEach { (filter, label) ->
+                val selected = filter == current
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (selected) cs.surface else Color.Transparent)
+                        .clickable { onSelect(filter) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) cs.primary else cs.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(top = 6.dp)
+    )
+}
+
+/** 下一场考试主卡（概念稿深卡 → 随主题 primary，醒目显示时间与考场） */
+@Composable
+private fun NextExamHeroCard(v: ExamView) {
+    val cs = MaterialTheme.colorScheme
+    val e = v.item
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
+            // 顶部：课程名 + 状态胶囊
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = e.course,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = cs.onPrimary.copy(alpha = 0.18f),
+                    contentColor = cs.onPrimary
+                ) {
+                    Text(
+                        text = examStatusText(v),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = buildString {
+                    v.date?.let { append(it.monthNumber).append("月").append(it.day).append("日") }
+                    if (isNotEmpty() && v.date != null) append(" · ")
+                    v.date?.let { append(weekdayCn(it)) }
+                }.ifBlank { "时间待公布" },
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onPrimary.copy(alpha = 0.85f)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // 考试时间 / 考试地点 两列（时间醒目大字）
+            Row {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("考试时间", style = MaterialTheme.typography.labelMedium, color = cs.onPrimary.copy(alpha = 0.8f))
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = v.startText.ifBlank { "—" },
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimary
+                    )
+                    if (v.endText.isNotBlank()) {
+                        Text("至 ${v.endText}", style = MaterialTheme.typography.labelMedium, color = cs.onPrimary.copy(alpha = 0.85f))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("考试地点", style = MaterialTheme.typography.labelMedium, color = cs.onPrimary.copy(alpha = 0.8f))
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = v.classroom.ifBlank { v.locationText }.ifBlank { "—" },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimary
+                    )
+                    if (v.building.isNotBlank()) {
+                        Text(v.building, style = MaterialTheme.typography.labelMedium, color = cs.onPrimary.copy(alpha = 0.85f))
+                    }
+                }
+            }
+
+            // 座位号 / 考试形式 + 倒计时（缺失字段不显示）
+            val meta = buildString {
+                if (e.seat.isNotBlank()) {
+                    append("第 ").append(e.seat).append(" 号座位")
+                }
+            }
+            if (meta.isNotBlank() || v.daysLeft != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (meta.isNotBlank()) {
+                        Text(meta, style = MaterialTheme.typography.labelMedium, color = cs.onPrimary.copy(alpha = 0.9f))
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = examCountdown(v),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 无待参加考试时的下一场卡空态 */
+@Composable
+private fun NextExamEmptyCard() {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = cs.primary, contentColor = cs.onPrimary),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = vectorResource(Res.drawable.calendar_today_24px),
+                contentDescription = null,
+                tint = cs.onPrimary,
+                modifier = Modifier.size(36.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("暂无待参加考试", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "已结束的考试可在下方「已结束」中查看",
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onPrimary.copy(alpha = 0.85f)
+            )
+        }
+    }
+}
+
+/** 时间轴同一天一组：左侧日期 + 右侧考试卡（同日课程归入一列） */
+@Composable
+private fun ExamTimelineRow(
+    group: ExamDayGroup,
+    expandedKeys: Set<String>,
+    onToggle: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(modifier = Modifier.fillMaxWidth()) {
+        // 左侧日期列
+        Column(
+            modifier = Modifier.width(58.dp).padding(top = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (group.date != null) {
+                Text(
+                    text = group.date.day.toString(),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.primary
+                )
+                Text(
+                    text = weekdayCn(group.date),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.outline
+                )
+            } else {
+                Text("--", style = MaterialTheme.typography.titleLarge, color = cs.outline)
+            }
+        }
+        // 时间轴竖线
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .defaultMinSize(minHeight = 72.dp)
+                .background(cs.primary.copy(alpha = 0.25f))
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        // 右侧卡片列
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            group.items.forEach { v ->
+                ExamTimelineCard(
+                    v = v,
+                    expanded = expandedKeys.contains(v.item.course + "|" + v.item.examDate + "|" + v.item.timeRange),
+                    onToggle = { onToggle(v.item.course + "|" + v.item.examDate + "|" + v.item.timeRange) }
+                )
+            }
+        }
+    }
+}
+
+/** 考试状态文字 */
+private fun examStatusText(v: ExamView): String = when (v.status) {
+    ExamViewStatus.Upcoming -> "待考试"
+    ExamViewStatus.Ongoing -> "进行中"
+    ExamViewStatus.Finished -> "已结束"
+    ExamViewStatus.Undated -> "待公布"
+}
+
+/** 时间轴上的单张考试卡：默认课程/状态/时间/地点，展开看座位号/形式/备注 */
+@Composable
+private fun ExamTimelineCard(v: ExamView, expanded: Boolean, onToggle: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val e = v.item
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceVariant.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = e.course,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (v.status == ExamViewStatus.Finished) cs.outline else cs.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                val badgeColor = when (v.status) {
+                    ExamViewStatus.Finished -> cs.outline
+                    ExamViewStatus.Ongoing -> FailRed
+                    else -> cs.primary
+                }
+                Surface(shape = RoundedCornerShape(50), color = badgeColor.copy(alpha = 0.14f), contentColor = badgeColor) {
+                    Text(
+                        text = examStatusText(v),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            // 时间
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = vectorResource(Res.drawable.calendar_today_24px),
+                    contentDescription = null,
+                    tint = cs.outline,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = buildString {
+                        if (v.startText.isNotBlank()) append(v.startText)
+                        if (v.endText.isNotBlank()) append(" — ").append(v.endText)
+                    }.ifBlank { "时间待公布" },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface
+                )
+            }
+            // 地点（完整显示，如「广学楼 A203」）
+            if (v.locationText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = buildString {
+                        if (v.building.isNotBlank()) append(v.building).append(" ")
+                        append(v.classroom.ifBlank { v.locationText })
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.onSurfaceVariant
+                )
+            }
+            // 展开详情
+            if (expanded) {
+                Spacer(modifier = Modifier.height(10.dp))
+                if (e.seat.isNotBlank()) {
+                    DetailLine("座位号", e.seat)
+                }
+                // 考试形式 / 备注：接口提供才显示，不编造
+                val typeAndRemark = buildString {
+                    // ExamItem 无 examType/remark 字段，保留扩展位：未来适配脚本写入后可直接展示
+                }
+                if (typeAndRemark.isNotBlank()) DetailLine("考试说明", typeAndRemark)
+                if (e.seat.isBlank() && typeAndRemark.isBlank()) {
+                    Text("教务系统未提供更多详情", style = MaterialTheme.typography.labelSmall, color = cs.outline)
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (expanded) "收起详情 ▲" else "查看详情 ▼",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.primary,
+                modifier = Modifier.align(Alignment.End)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.width(64.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+private fun examTimeText(e: ExamItem): String {
+    if (e.timeRange.isNotBlank()) return e.timeRange
+    val m = Regex("""\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}""").find(e.time)
+    return m?.value ?: ""
+}
+
+// ==================== 考试日程概念稿（V21）派生模型 ====================
+// 数据源仍为适配脚本保存的 report.exams（ExamItem），只做内存派生，不改数据源、不落库、
+// 不编造缺失字段（考试形式 / 备注 / 教务取消状态在接口未提供时留空，UI 不显示）。
+
+/** 考试精确状态（按开始/结束时刻判断，日期边界安全） */
+private enum class ExamViewStatus {
+    Upcoming,   // 待考试：当前时间早于开始
+    Ongoing,    // 进行中：位于时间区间
+    Finished,   // 已结束：晚于结束 / 已过日期
+    Undated     // 时间待公布
+}
+
+/** 考试视图：一条真实考试 + 派生的显示信息 */
+private data class ExamView(
+    val item: ExamItem,
+    val date: LocalDate?,
+    val startText: String,      // 开始时间 HH:MM（原文解析，无则空）
+    val endText: String,        // 结束时间 HH:MM
+    val building: String,       // 教学楼（从 place 拆出，拆不出则空）
+    val classroom: String,      // 教室编号（从 place 拆出）
+    val locationText: String,   // 完整地点原文（优先完整展示）
+    val status: ExamViewStatus,
+    val daysLeft: Long?,        // 距开始天数；已结束为负；无日期为 null
+    val isNext: Boolean = false
+)
+
+/** 从时间区间原文解析起止时刻，如 "19:10-21:10" / "08:30—10:30" */
+private fun parseExamRange(text: String): Pair<String, String> {
+    if (text.isBlank()) return "" to ""
+    val m = Regex("""(\d{1,2}:\d{2})\s*[-–—~至]\s*(\d{1,2}:\d{2})""").find(text)
+        ?: Regex("""(\d{1,2}:\d{2})""").findAll(text).toList().let { ms ->
+            if (ms.size >= 2) return ms[0].value to ms[1].value else return (ms.firstOrNull()?.value ?: "") to ""
+        }
+    return m.groupValues[1] to m.groupValues[2]
+}
+
+/** 拆分地点：如「广学楼A203」→（广学楼, A203）；拆不出时楼名空、教室为原文 */
+private fun splitExamPlace(place: String): Pair<String, String> {
+    if (place.isBlank()) return "" to ""
+    val m = Regex("""^(.*?(?:楼|教学楼|实验楼|中心|馆|室|区|栋|座))\s*(.*)$""").find(place.trim())
+    return if (m != null && m.groupValues[2].isNotBlank()) {
+        m.groupValues[1].trim() to m.groupValues[2].trim()
+    } else {
+        "" to place.trim()
+    }
+}
+
+/**
+ * 由真实考试记录派生精确状态与倒计时。
+ * 时区：以设备当前时区的「现在」为准；考试时刻按同一本地时区解释，避免 UTC 边界偏移。
+ */
+private fun buildExamViews(exams: List<ExamItem>, now: LocalDateTime): List<ExamView> {
+    val today = now.date
+    val views = exams.map { e ->
+        val date = e.examDate.takeIf { it.isNotBlank() }?.let {
+            try { LocalDate.parse(it) } catch (ex: Exception) { parseExamDate(e.time) }
+        } ?: parseExamDate(e.time)
+        val (startText, endText) = parseExamRange(e.timeRange.ifBlank {
+            Regex("""\d{1,2}:\d{2}\s*[-–—~至]\s*\d{1,2}:\d{2}""").find(e.time)?.value ?: ""
+        })
+        val (building, classroom) = splitExamPlace(e.place)
+        val status: ExamViewStatus
+        val daysLeft: Long?
+        if (date == null) {
+            status = ExamViewStatus.Undated
+            daysLeft = null
+        } else {
+            daysLeft = today.daysUntil(date).toLong()
+            val startLdt = parseHm(date, startText)
+            val endLdt = parseHm(date, endText)
+            status = when {
+                endLdt != null && now > endLdt -> ExamViewStatus.Finished
+                startLdt != null && now >= startLdt && endLdt != null && now <= endLdt -> ExamViewStatus.Ongoing
+                startLdt != null && now < startLdt -> ExamViewStatus.Upcoming
+                // 有时间文本但解析失败，或仅有日期：按日期粒度兜底
+                daysLeft < 0 -> ExamViewStatus.Finished
+                daysLeft > 0 -> ExamViewStatus.Upcoming
+                else -> ExamViewStatus.Ongoing
+            }
+        }
+        ExamView(
+            item = e, date = date, startText = startText, endText = endText,
+            building = building, classroom = classroom,
+            locationText = e.place.trim(), status = status, daysLeft = daysLeft
+        )
+    }
+    // 下一场：未结束（待考试 / 进行中）中开始最早的；已结束与待公布不参与
+    val nextKey = views.filter { it.status == ExamViewStatus.Upcoming || it.status == ExamViewStatus.Ongoing }
+        .sortedWith(compareBy<ExamView> { it.date ?: LocalDate(9999, 12, 31) }
+            .thenBy { it.startText.ifBlank { "99:99" } })
+        .firstOrNull()
+        ?.let { it.item.course + "|" + it.item.examDate + "|" + it.item.timeRange }
+    return views.map { v ->
+        val key = v.item.course + "|" + v.item.examDate + "|" + v.item.timeRange
+        v.copy(isNext = key == nextKey)
+    }
+}
+
+/** 由日期 + "HH:MM" 生成本地时刻 */
+private fun parseHm(date: LocalDate, hm: String): LocalDateTime? {
+    val m = Regex("""(\d{1,2}):(\d{2})""").find(hm) ?: return null
+    val h = m.groupValues[1].toIntOrNull() ?: return null
+    val minute = m.groupValues[2].toIntOrNull() ?: return null
+    return try { LocalDateTime(date, LocalTime(h, minute)) } catch (ex: Exception) { null }
+}
+
+/** 倒计时文案（不写死） */
+private fun examCountdown(v: ExamView): String = when (v.status) {
+    ExamViewStatus.Undated -> "时间待公布"
+    ExamViewStatus.Finished -> "已结束"
+    ExamViewStatus.Ongoing -> "进行中"
+    ExamViewStatus.Upcoming -> when (v.daysLeft) {
+        0L -> "今天考"
+        1L -> "明天考"
+        else -> "还有 ${v.daysLeft} 天"
+    }
+}
+
+/** 从课程真实学年派生年级标签（大一/大二/…）；优先按入学年份，缺失时按学年先后 */
+private fun courseGradeLabel(c: CourseCreditItem, enrollYear: Int?, sortedYears: List<Int>): String {
+    val y = Regex("(20\\d{2})").find(c.xn)?.groupValues?.get(1)?.toIntOrNull() ?: return ""
+    val idx = if (enrollYear != null && enrollYear > 0) y - enrollYear + 1
+              else sortedYears.indexOf(y) + 1
+    val cn = arrayOf("一", "二", "三", "四", "五", "六", "七", "八")
+    return if (idx in 1..cn.size) "大${cn[idx - 1]}" else ""
+}
+
+/** 年级排序权重：大一=1、大二=2 … */
+private fun cnGradeOrder(label: String): Int {
+    val cn = arrayOf("一", "二", "三", "四", "五", "六", "七", "八")
+    return cn.indexOf(label.removePrefix("大").take(1)) + 1
+}
+
+/** 公选学分标签页：纯学分统计，不再做培养方案匹配进度；年级/类别均来自真实课程数据 */
+@Composable
+private fun PublicCreditsTab(
+    report: AcademicReportData?,
+    enrollYear: Int? = null
+) {
+    val cs = MaterialTheme.colorScheme
+
+    // 真实公选课程（有 module 的选课记录）
+    // 顶部统计、筛选、明细统一以本列表为唯一数据源，避免与 publicCredits 汇总字段不一致
+    // （该汇总字段可能滞后于课程明细，出现过「0.0 分 / 0 门」与下方 5 门课程矛盾的情况）
+    val publicCourses = report?.courses.orEmpty()
+        .filter { it.module.isNotBlank() && it.module != "无" && it.module != "None" }
+
+    // 从真实课程派生：类别、学年、年级（不硬编码、不造假）
+    val categories = remember(publicCourses) {
+        listOf("全部类别") + publicCourses.map { it.module }.distinct().sorted()
+    }
+    val totalCredit = remember(publicCourses) { publicCourses.sumOf { it.credit } }
+    val categoryCount = categories.size - 1
+    val sortedYears = remember(publicCourses) {
+        publicCourses.mapNotNull {
+            Regex("(20\\d{2})").find(it.xn)?.groupValues?.get(1)?.toIntOrNull()
+        }.distinct().sorted()
+    }
+    val grades = remember(publicCourses, enrollYear, sortedYears) {
+        val labels = publicCourses.map { courseGradeLabel(it, enrollYear, sortedYears) }
+            .filter { it.isNotBlank() }.distinct()
+            .sortedBy { cnGradeOrder(it) }
+        listOf("全部年级") + labels
+    }
+
+    var selectedGrade by remember { mutableStateOf("全部年级") }
+    var selectedCategory by remember { mutableStateOf("全部类别") }
+    var categoryExpanded by remember { mutableStateOf(false) }
+
+    val filteredCourses = remember(publicCourses, selectedGrade, selectedCategory, enrollYear, sortedYears) {
+        publicCourses.filter { c ->
+            (selectedGrade == "全部年级" || courseGradeLabel(c, enrollYear, sortedYears) == selectedGrade) &&
+                (selectedCategory == "全部类别" || c.module == selectedCategory)
+        }
+    }
+
+    LazyColumn(
+        state = rememberLazyListState(),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 8.dp,
+            bottom = 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // ---------- 顶部统计卡（主题色，跟随软件；纯统计，无培养方案匹配） ----------
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = cs.primary),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = "已修课程",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.onPrimary.copy(alpha = 0.85f)
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = fmtDouble(totalCredit, 1),
+                            style = MaterialTheme.typography.displayMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "分",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = cs.onPrimary.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(bottom = 10.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "共 ${publicCourses.size} 门 · $categoryCount 个类别",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onPrimary.copy(alpha = 0.85f)
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(cs.onPrimary.copy(alpha = 0.25f))
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "由于培养方案匹配困难，因此本页面只提供学分统计，毕业要求请自行查询",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onPrimary.copy(alpha = 0.92f),
+                        lineHeight = 19.sp
+                    )
+                }
+            }
+        }
+
+        // ---------- 学分筛选 ----------
+        item {
+            Column {
+                Text(
+                    text = "学分筛选",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "按年级查看",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.outline
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    grades.forEach { g ->
+                        val selected = g == selectedGrade
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (selected) cs.primary else cs.surfaceVariant.copy(alpha = 0.6f))
+                                .clickable { selectedGrade = g }
+                                .padding(horizontal = 18.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = g,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) cs.onPrimary else cs.onSurface
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "按课程类别查看",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.outline
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, cs.outlineVariant, RoundedCornerShape(14.dp))
+                            .clickable { categoryExpanded = true }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = selectedCategory,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = cs.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = vectorResource(Res.drawable.arrow_drop_down_24px),
+                            contentDescription = "选择课程类别",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = categoryExpanded,
+                        onDismissRequest = { categoryExpanded = false }
+                    ) {
+                        categories.forEach { cat ->
+                            DropdownMenuItem(
+                                text = { Text(cat) },
+                                onClick = { selectedCategory = cat; categoryExpanded = false }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- 公选课程明细（按筛选条件展示真实选课记录） ----------
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "公选课程明细",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${filteredCourses.size} 门课程",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.outline
+                )
+            }
+        }
+        if (filteredCourses.isNotEmpty()) {
+            items(filteredCourses.size) { idx ->
+                PublicCourseRow(filteredCourses[idx])
+            }
+        } else if (publicCourses.isEmpty()) {
+            item {
+                EmptyTabView(
+                    title = "暂无公选学分数据",
+                    hint = "数据为空，请点击右上角导入"
+                )
+            }
+        } else {
+            item {
+                EmptyTabView(
+                    title = "当前筛选下没有课程",
+                    hint = "换个年级或课程类别试试"
+                )
+            }
+        }
+    }
+}
+
+/** 已修公选课程行：课程名 + 模块 + 学分 */
+@Composable
+private fun PublicCourseRow(c: CourseCreditItem) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+        ),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 15.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = c.course.ifBlank { c.code.ifBlank { "未命名课程" } },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (c.module.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = c.module,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+            Text(
+                text = fmtDouble(c.credit, 1),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+// ==================== 通用小组件 ====================
+
+private val FailRed = Color(0xFFE05A4E)
+
+/** 空态视图（用于 LazyColumn item 内，不用 fillMaxSize 以免测量异常） */
+@Composable
+private fun EmptyTabView(title: String, hint: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 32.dp, horizontal = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = hint,
+            style = MaterialTheme.typography.bodyMedium,
+            lineHeight = 22.sp,
+            color = MaterialTheme.colorScheme.outline,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+/** 纯 common 的定长小数格式化（commonMain 不能用 JVM 的 String.format） */
+private fun fmtDouble(v: Double, digits: Int): String {
+    val factor = 10.0.pow(digits)
+    val r = (v * factor).roundToInt()
+    val intPart = r / factor.toInt()
+    val frac = r % factor.toInt()
+    return if (digits == 0) {
+        intPart.toString()
+    } else {
+        intPart.toString() + "." + frac.toString().padStart(digits, '0')
+    }
+}
