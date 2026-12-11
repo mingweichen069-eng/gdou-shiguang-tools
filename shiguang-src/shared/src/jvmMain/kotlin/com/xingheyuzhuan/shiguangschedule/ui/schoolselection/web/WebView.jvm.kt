@@ -53,7 +53,8 @@ actual fun PlatformWebView(
     onTitleChange: (String) -> Unit,
     onNavigateToSchedule: () -> Unit,
     onPageFinished: (String) -> Unit,
-    onSslError: (failingUrl: String, onProceed: () -> Unit, onCancel: () -> Unit) -> Unit
+    onSslError: (failingUrl: String, onProceed: () -> Unit, onCancel: () -> Unit) -> Unit,
+    onLoadError: (WebLoadError) -> Unit
 ) {
     Box(
         modifier = modifier.fillMaxSize(),

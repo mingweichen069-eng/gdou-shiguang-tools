@@ -15,7 +15,10 @@ import org.koin.core.annotation.Single
 
 enum class UpdatePlatform(val title: String) {
     GITEE("Gitee 镜像 (推荐)"),
-    GITHUB("GitHub 官方")
+    GITHUB("GitHub 官方"),
+
+    /** 本定制版自己的仓库，只走 release 检查，不进入官方渠道弹窗 */
+    MY_BUILD("本版本更新")
 }
 
 sealed class UpdateStatus {
@@ -64,6 +67,17 @@ class UpdateChecker(
         private const val GITHUB_REPO = "XingHeYuZhuan/shiguangschedule"
         private const val GITEE_REPO = "XingHeYuZhuan-gh/shiguangschedule"
 
+        /**
+         * 本定制版仓库（广海拾光）。
+         * 只服务于「检查本版本更新」，与原作者仓库完全分开，
+         * 避免把官方更新通道据为己有（原作者项目为 Apache-2.0，商标不在授权范围内）。
+         */
+        private const val MY_GITHUB_REPO = "mingweichen069-eng/gdou-shiguang-tools"
+
+        /** 官方渠道弹窗里只展示这两个，不包含 MY_BUILD */
+        val officialChannels: List<UpdatePlatform> =
+            listOf(UpdatePlatform.GITEE, UpdatePlatform.GITHUB)
+
         val defaultHttpClient by lazy {
             HttpClient {
                 install(ContentNegotiation) {
@@ -84,16 +98,24 @@ class UpdateChecker(
             return@withContext UpdateStatus.NotSupported
         }
 
+        // 本版本仓库还没发 release 时，404 是常态，不应该暗示"渠道坏了"
+        val errorText = if (platform == UpdatePlatform.MY_BUILD) {
+            "暂时取不到本版本更新信息，请直接打开仓库下载"
+        } else {
+            "远程数据异常，请更换仓库重试"
+        }
+
         try {
             val apiUrl = when (platform) {
                 UpdatePlatform.GITHUB -> "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
                 UpdatePlatform.GITEE -> "https://gitee.com/api/v5/repos/$GITEE_REPO/releases/latest"
+                UpdatePlatform.MY_BUILD -> "https://api.github.com/repos/$MY_GITHUB_REPO/releases/latest"
             }
 
             val response = httpClient.get(apiUrl).body<ApiReleaseResponse>()
 
             if (response.tagName.isBlank()) {
-                return@withContext UpdateStatus.Error("远程数据异常，请更换仓库重试")
+                return@withContext UpdateStatus.Error(errorText)
             }
 
             val latestVersion = response.tagName.removePrefix("v").removePrefix("V").trim()
@@ -111,10 +133,11 @@ class UpdateChecker(
                 val fallbackTagUrl = when (platform) {
                     UpdatePlatform.GITHUB -> "https://github.com/$GITHUB_REPO/releases/tag/${response.tagName}"
                     UpdatePlatform.GITEE -> "https://gitee.com/$GITEE_REPO/releases/tag/${response.tagName}"
+                    UpdatePlatform.MY_BUILD -> "https://github.com/$MY_GITHUB_REPO/releases/tag/${response.tagName}"
                 }
                 Pair(fallbackTagUrl, false)
             } else {
-                return@withContext UpdateStatus.Error("远程数据异常，请更换仓库重试")
+                return@withContext UpdateStatus.Error(errorText)
             }
 
             UpdateStatus.Found(
@@ -125,7 +148,7 @@ class UpdateChecker(
             )
 
         } catch (_: Exception) {
-            UpdateStatus.Error("远程数据异常，请更换仓库重试")
+            UpdateStatus.Error(errorText)
         }
     }
 

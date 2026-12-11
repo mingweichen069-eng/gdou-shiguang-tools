@@ -22,6 +22,15 @@ interface WebViewController {
     fun setDevToolsEnabled(enabled: Boolean)
 
     /**
+     * 清空本次 WebView 的登录态（Cookie / 缓存 / 历史）。
+     *
+     * 网关会话坏掉时（页面一直回「目标服务器不可达」），重试是没用的，
+     * 必须让网关重新发一张票，也就是丢掉旧会话从头登录一次。
+     * 不支持的平台为空实现。
+     */
+    fun clearSession() {}
+
+    /**
      * 普通单向执行脚本
      */
     fun executeScript(jsCode: String)
@@ -66,5 +75,7 @@ expect fun PlatformWebView(
     onNavigateToSchedule: () -> Unit,
     /** 页面加载完成回调；空教室适配器用它实现进入页面自动导入 */
     onPageFinished: (String) -> Unit = {},
-    onSslError: (failingUrl: String, onProceed: () -> Unit, onCancel: () -> Unit) -> Unit = { _, _, onCancel -> onCancel() }
+    onSslError: (failingUrl: String, onProceed: () -> Unit, onCancel: () -> Unit) -> Unit = { _, _, onCancel -> onCancel() },
+    /** 主框架加载失败（连接被网关掐断 / DNS 失败等），用于给出「重试 / 换备用入口」提示 */
+    onLoadError: (WebLoadError) -> Unit = {}
 )

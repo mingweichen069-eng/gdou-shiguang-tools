@@ -1,9 +1,0 @@
-{
-  "semesterStartDate": null,
-  "semesterTotalWeeks": 20,
-  "defaultClassDuration": 45,
-  "defaultBreakDuration": 10,
-  "firstDayOfWeek": 1,
-  "timeSlots": [],
-  "assignColors": true
-}

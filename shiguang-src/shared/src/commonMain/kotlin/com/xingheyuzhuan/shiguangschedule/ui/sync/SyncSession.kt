@@ -120,6 +120,20 @@ object SyncSession {
     var needsManualLogin by mutableStateOf(false)
 
     /**
+     * 会话状态戳。
+     *
+     * 网页每打开 / 关闭一次就 +1，同步中心据此重新读一遍 Cookie。
+     * 没有它，从网页返回时卡片会停在进来时那一刻的状态——
+     * 明明是刚登录完，卡片还写着「未连接」。
+     */
+    var sessionStamp by mutableStateOf(0)
+        private set
+
+    fun bumpSessionStamp() {
+        sessionStamp += 1
+    }
+
+    /**
      * V41：改为「用户在网页里自己登录一次」的模式。
      *
      * 统一身份认证页的自动提交始终不稳定（页面会随窗口切手机/电脑版并重建表单），

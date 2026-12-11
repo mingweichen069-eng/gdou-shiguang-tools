@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.xingheyuzhuan.shiguangschedule.data.model.StartScreen
+import com.xingheyuzhuan.shiguangschedule.tool.UpdateChecker
 import com.xingheyuzhuan.shiguangschedule.tool.UpdatePlatform
 import com.xingheyuzhuan.shiguangschedule.tool.UpdateStatus
 import org.jetbrains.compose.resources.stringResource
@@ -107,7 +108,7 @@ fun ChannelSelectionDialog(
         title = { Text(stringResource(Res.string.dialog_select_update_channel)) },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                UpdatePlatform.entries.forEach { platform ->
+                UpdateChecker.officialChannels.forEach { platform ->
                     ListItem(
                         modifier = Modifier
                             .fillMaxWidth()

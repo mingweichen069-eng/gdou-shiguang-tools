@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import com.xingheyuzhuan.shiguangschedule.Destination
 import com.xingheyuzhuan.shiguangschedule.data.repository.AppSettingsRepository
 import com.xingheyuzhuan.shiguangschedule.ui.today.AcademicReportData
 import com.xingheyuzhuan.shiguangschedule.ui.today.EmptyRoomReport
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import org.jetbrains.compose.resources.vectorResource
 import org.koin.compose.koinInject
@@ -79,6 +81,18 @@ import shiguangschedule.shared.generated.resources.sync_alt_24px
 
 /** 教务统一入口（与 GDOU 页保持一致） */
 const val SYNC_GATEWAY_URL = "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/"
+
+/**
+ * 备用入口：学校通知里给的那台「发卡机」。
+ *
+ * 它只做一件事——向统一认证要一张一次性票，然后 302 到 wfw。
+ * 主入口被网关掐断（ERR_CONNECTION_ABORTED）或网关回「目标服务器不可达」时，
+ * 从这条路重新拿一张票，往往能绕开坏掉的旧会话。
+ *
+ * 代价也很明确：它自己排在链条最前面、并发最差，高峰期反而更容易排队，
+ * 所以只在主入口失败时用，不做默认入口。
+ */
+const val SYNC_BACKUP_ENTRY_URL = "https://netcheck.gdou.edu.cn/go.php?code=jw"
 
 /** 成功态绿色：浅色/深色主题下都可读 */
 private val SuccessGreen = Color(0xFF2E7D32)
@@ -125,6 +139,24 @@ fun SyncCenterScreen(
     var showEmptyRoomConfirm by remember { mutableStateOf(false) }
     var showRevokeConfirm by remember { mutableStateOf(false) }
     var pendingSkipEmptyRoom by remember { mutableStateOf(false) }
+
+    // V47：连接状态不再读内存里的 SyncSession.authorized，而是直接读 WebView 的 Cookie 罐。
+    // 每次进入本页重新探测：从网页返回、清完数据回来，判断都会跟着更新。
+    // 之前那种「显示未连接、点导入却已经登录」的错位，根因就是内存标志和真实会话脱节。
+    var sessionAlive by remember { mutableStateOf(false) }
+    // 探测触发器：每次进入本页 + 每次清完登录态都重新读一遍 Cookie。
+    // 清除接口是异步落盘的，所以触发后稍等再读，避免读到旧值。
+    var sessionCheckKey by remember { mutableStateOf(0) }
+    LaunchedEffect(sessionCheckKey, SyncSession.sessionStamp) {
+        if (sessionCheckKey > 0) delay(250)
+        sessionAlive = hasGatewaySessionCookie()
+    }
+    val connected = sessionAlive || SyncSession.authorized
+
+    // 「上次同步」用持久化的时间，不用内存里的 lastAuthText——重启应用不该丢
+    val lastSyncText = remember(lastImportTime, academicJson, emptyRoomJson) {
+        latestSavedAtText(academic?.savedAt, emptyRoom?.savedAt, lastImportTime)
+    }
 
     fun startSync(skipEmptyRoom: Boolean) {
         if (SyncSession.selectedTasks.isEmpty()) return
@@ -221,18 +253,14 @@ fun SyncCenterScreen(
 
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            if (SyncSession.authorized) {
-                                "教务系统已登录，可直接同步所选数据。"
-                            } else {
-                                "点击下方按钮打开教务系统登录页，自己登录一次即可同步；登录状态会保留，之后无需再登录。"
-                            },
+                            "如果教务系统网页无法进入请清除登录状态重试",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                             lineHeight = 18.sp
                         )
 
                         Spacer(Modifier.height(14.dp))
-                        if (!SyncSession.authorized) {
+                        if (!connected) {
                             Button(
                                 onClick = { requestSync() },
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -260,10 +288,10 @@ fun SyncCenterScreen(
                             )
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                StatusChip(text = "已授权", success = true)
+                                StatusChip(text = "已连接", success = true)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "上次授权：${SyncSession.lastAuthText.ifBlank { "本次运行" }}",
+                                    "上次同步：${lastSyncText.ifBlank { "暂无记录" }}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = cs.onSurfaceVariant
                                 )
@@ -295,7 +323,7 @@ fun SyncCenterScreen(
                                     color = cs.onSurfaceVariant
                                 )
                                 Spacer(Modifier.weight(1f))
-                                StatusChip(text = "连接有效", success = true)
+                                StatusChip(text = "已连接", success = true)
                             }
                             Spacer(Modifier.height(12.dp))
                             OutlinedButton(
@@ -303,7 +331,7 @@ fun SyncCenterScreen(
                                 modifier = Modifier.fillMaxWidth().height(46.dp),
                                 shape = RoundedCornerShape(14.dp)
                             ) {
-                                Text("重新授权 / 解除连接")
+                                Text("清除登录状态")
                             }
                         }
                     }
@@ -474,13 +502,22 @@ fun SyncCenterScreen(
     if (showRevokeConfirm) {
         AlertDialog(
             onDismissRequest = { showRevokeConfirm = false },
-            title = { Text("重新授权 / 解除连接") },
-            text = { Text("将清除本次运行的登录标记，下次同步需要重新在网页里登录一次。已同步的数据不会删除。") },
+            title = { Text("清除登录状态") },
+            text = {
+                Text(
+                    "会清掉教务网关的 Cookie 与会话，下次导入需要在网页里重新登录一次。" +
+                        "网页打不开、一直提示「目标服务器不可达」时，先清一次再试通常就能恢复。" +
+                        "已同步到本地的数据不会删除。",
+                    lineHeight = 20.sp
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showRevokeConfirm = false
                     SyncSession.revoke()
-                }) { Text("解除连接") }
+                    clearGatewaySessionCookies()
+                    sessionCheckKey += 1
+                }) { Text("清除") }
             },
             dismissButton = {
                 TextButton(onClick = { showRevokeConfirm = false }) { Text("取消") }
@@ -689,4 +726,31 @@ private fun formatSeconds(sec: Float): String {
     if (sec <= 0f) return "—"
     val rounded = kotlin.math.round(sec.toDouble() * 10.0).toInt()
     return "${rounded / 10}.${rounded % 10} 秒"
+}
+
+/** 把 "2026/12/8 17:40:42" 压成一个可直接比较大小的整数（无填充月份也能正确排序） */
+private fun savedAtScore(raw: String?): Int {
+    val s = raw?.trim().orEmpty()
+    if (s.isBlank()) return 0
+    val parts = s.split(' ')
+    val d = parts.getOrNull(0)?.split('/') ?: return 0
+    if (d.size != 3) return 0
+    val t = parts.getOrNull(1)?.split(':')
+    val year = d[0].toIntOrNull() ?: return 0
+    val month = d[1].toIntOrNull() ?: 0
+    val day = d[2].toIntOrNull() ?: 0
+    val hh = t?.getOrNull(0)?.toIntOrNull() ?: 0
+    val mm = t?.getOrNull(1)?.toIntOrNull() ?: 0
+    return year * 100_000_000 + month * 1_000_000 + day * 10_000 + hh * 100 + mm
+}
+
+/**
+ * 在几个「上次同步时间」里取最新的一个。
+ *
+ * 不能直接按字符串 max，因为日期没有零填充（"2026/12/9" 会排在 "2026/12/12" 之后），
+ * 所以先转成数字再比。
+ */
+private fun latestSavedAtText(vararg raws: String?): String {
+    val best = raws.filter { !it.isNullOrBlank() }.maxByOrNull { savedAtScore(it) } ?: return ""
+    return formatSavedAt(best)
 }

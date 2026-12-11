@@ -63,6 +63,35 @@ class AndroidWebViewController : WebViewController {
         WebView.setWebContentsDebuggingEnabled(enabled)
     }
 
+    /**
+     * 丢弃整个 WebView 的登录态，强制网关重新签票。
+     *
+     * WebVPN 的会话一旦被判失效，页面会一直回「无法访问目标服务器」，
+     * 这时 reload 只是拿旧会话再撞一次墙；必须清掉 Cookie 从头认证。
+     */
+    override fun clearSession() {
+        val wv = webViewInstance
+        wv?.post {
+            try {
+                wv.stopLoading()
+                val cookieManager = android.webkit.CookieManager.getInstance()
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                    cookieManager.removeAllCookies(null)
+                } else {
+                    @Suppress("DEPRECATION")
+                    cookieManager.removeAllCookie()
+                }
+                cookieManager.flush()
+                wv.clearCache(true)
+                wv.clearFormData()
+                wv.clearHistory()
+                wv.clearSslPreferences()
+                wv.reload()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     override fun executeScript(jsCode: String) {
         evaluateJavascript(jsCode, null)
     }
@@ -136,7 +165,8 @@ actual fun PlatformWebView(
     onTitleChange: (String) -> Unit,
     onNavigateToSchedule: () -> Unit,
     onPageFinished: (String) -> Unit,
-    onSslError: (failingUrl: String, onProceed: () -> Unit, onCancel: () -> Unit) -> Unit
+    onSslError: (failingUrl: String, onProceed: () -> Unit, onCancel: () -> Unit) -> Unit,
+    onLoadError: (WebLoadError) -> Unit
 ) {
     val androidController = controller as? AndroidWebViewController
 
@@ -145,6 +175,7 @@ actual fun PlatformWebView(
     val currentIsDesktopMode by rememberUpdatedState(isDesktopMode)
     val currentOnPageFinished by rememberUpdatedState(onPageFinished)
     val currentOnSslError by rememberUpdatedState(onSslError)
+    val currentOnLoadError by rememberUpdatedState(onLoadError)
 
     var loadedBaseUrl by remember { mutableStateOf("") }
     var isFirstLaunch by remember { mutableStateOf(true) }
@@ -227,6 +258,44 @@ actual fun PlatformWebView(
                     val baseViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             currentOnProgressChange(0.1f)
+                        }
+
+                        /**
+                         * 只报主框架失败：子资源（图片/CSS）失败不该弹「换入口」提示。
+                         * ERR_CONNECTION_ABORTED 是网关在高峰期主动掐断连接的典型表现，
+                         * 页面本身会一直是空白，必须让用户知道可以换条路走。
+                         */
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                            error: android.webkit.WebResourceError?
+                        ) {
+                            if (request == null || !request.isForMainFrame) return
+                            val code = error?.errorCode ?: 0
+                            val desc = error?.description?.toString().orEmpty()
+                            val failing = request.url?.toString().orEmpty()
+                            // WebView 只暴露包装后的错误码，把 net::ERR_CONNECTION_ABORTED
+                            // 归到 ERROR_IO(-7)；再用手上的描述兜一层，避免漏判。
+                            val recoverable = when (code) {
+                                WebViewClient.ERROR_HOST_LOOKUP,
+                                WebViewClient.ERROR_CONNECT,
+                                WebViewClient.ERROR_IO,
+                                WebViewClient.ERROR_TIMEOUT,
+                                WebViewClient.ERROR_UNKNOWN,
+                                WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> true
+                                else -> desc.contains("ERR_CONNECTION", true) ||
+                                    desc.contains("ERR_NETWORK", true) ||
+                                    desc.contains("ERR_ADDRESS", true)
+                            }
+                            currentOnProgressChange(1.0f)
+                            currentOnLoadError(
+                                WebLoadError(
+                                    code = code,
+                                    description = desc,
+                                    failingUrl = failing,
+                                    recoverable = recoverable
+                                )
+                            )
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {

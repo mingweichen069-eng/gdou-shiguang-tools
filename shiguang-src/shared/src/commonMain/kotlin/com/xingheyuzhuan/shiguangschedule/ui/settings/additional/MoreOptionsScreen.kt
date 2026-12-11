@@ -46,12 +46,15 @@ import shiguangschedule.shared.generated.resources.a11y_back
 import shiguangschedule.shared.generated.resources.app_name
 import shiguangschedule.shared.generated.resources.arrow_back_24px
 import shiguangschedule.shared.generated.resources.code_24px
+import shiguangschedule.shared.generated.resources.download_24px
 import shiguangschedule.shared.generated.resources.home_24px
-import shiguangschedule.shared.generated.resources.item_check_software_update
+import shiguangschedule.shared.generated.resources.item_check_my_update
 import shiguangschedule.shared.generated.resources.item_contributors
-import shiguangschedule.shared.generated.resources.item_github_repo
 import shiguangschedule.shared.generated.resources.item_language_settings
+import shiguangschedule.shared.generated.resources.item_my_repo
+import shiguangschedule.shared.generated.resources.item_official_update
 import shiguangschedule.shared.generated.resources.item_open_source_licenses
+import shiguangschedule.shared.generated.resources.item_original_repo
 import shiguangschedule.shared.generated.resources.item_start_screen_settings
 import shiguangschedule.shared.generated.resources.item_update_repo
 import shiguangschedule.shared.generated.resources.label_version_prefix
@@ -63,7 +66,11 @@ import shiguangschedule.shared.generated.resources.theme_settings_title
 import shiguangschedule.shared.generated.resources.title_more_options
 import shiguangschedule.shared.generated.resources.update_24px
 
+/** 原作者项目（归属入口，Apache-2.0 §4(c) 要求保留，不可替换） */
 private const val GITHUB_REPO_URL = "https://github.com/XingHeYuZhuan/shiguangschedule"
+
+/** 本定制版仓库：直接指向 releases，用户点进去就能下载 */
+private const val MY_REPO_URL = "https://github.com/mingweichen069-eng/gdou-shiguang-tools/releases"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -165,16 +172,23 @@ fun MoreOptionsScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
 
+                    // 本定制版更新（位置最上，用户第一眼看到的就是它自己的更新通道）
+                    SettingListItem(
+                        icon = vectorResource(Res.drawable.download_24px),
+                        title = stringResource(Res.string.item_check_my_update),
+                        onClick = { startUpdateCheck(UpdatePlatform.MY_BUILD) }
+                    )
+
                     // 开发者模式设置项
                     DeveloperModeSettingItem(
                         isDeveloperModeEnabled = isDeveloperModeEnabled,
                         onDeveloperModeChanged = { viewModel.onDeveloperModeChanged(it) }
                     )
 
-                    // 检查更新
+                    // 官方原软件更新（明确标注来源，避免和本版本混淆）
                     SettingListItem(
                         icon = vectorResource(Res.drawable.update_24px),
-                        title = stringResource(Res.string.item_check_software_update),
+                        title = stringResource(Res.string.item_official_update),
                         onClick = { showChannelDialog = true }
                     )
 
@@ -206,11 +220,18 @@ fun MoreOptionsScreen(
                         }
                     )
 
-                    // GitHub 仓库
+                    // 原作者项目（归属声明，保留不动）
                     SettingListItem(
                         icon = vectorResource(Res.drawable.code_24px),
-                        title = stringResource(Res.string.item_github_repo),
+                        title = stringResource(Res.string.item_original_repo),
                         onClick = { uriHandler.openUri(GITHUB_REPO_URL) }
+                    )
+
+                    // 本版本仓库（广海定制）
+                    SettingListItem(
+                        icon = vectorResource(Res.drawable.download_24px),
+                        title = stringResource(Res.string.item_my_repo),
+                        onClick = { uriHandler.openUri(MY_REPO_URL) }
                     )
 
                     // 开源许可证

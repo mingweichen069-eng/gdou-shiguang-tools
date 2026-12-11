@@ -1,9 +1,0 @@
-# 必需（已内置于 WorkBuddy Python 环境，离线可用）
-PyMuPDF>=1.23.0
-
-# 可选：表格识别交叉校验（PyMuPDF 找不到表格时自动尝试）
-# pdfplumber>=0.11.0
-
-# 可选：扫描版 PDF 的 OCR 兜底（还需本机安装 Tesseract-OCR 可执行程序 + 中文语言包 chi_sim）
-# pytesseract>=0.3.10
-# Pillow>=10.0.0

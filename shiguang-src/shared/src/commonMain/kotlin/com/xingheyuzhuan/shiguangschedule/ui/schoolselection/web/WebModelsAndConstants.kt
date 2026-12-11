@@ -26,6 +26,23 @@ data class SingleSelectionDialogData(
 )
 
 /**
+ * 主框架加载失败（网络层）的数据模型。
+ *
+ * 典型场景：WebVPN 网关在高并发时直接掐断 TCP，WebView 报
+ * ERR_CONNECTION_ABORTED。这类失败重试往往无效，换入口（netcheck）才有用，
+ * 所以需要把它显式抛给 UI 做决策，而不是让页面停在一片空白上。
+ */
+data class WebLoadError(
+    /** WebViewClient.ERROR_* 错误码 */
+    val code: Int,
+    /** 系统给的英文描述，如 net::ERR_CONNECTION_ABORTED */
+    val description: String,
+    val failingUrl: String,
+    /** 属于「连接被掐断 / 网关不可达」一类：换入口有机会恢复 */
+    val recoverable: Boolean
+)
+
+/**
  * SSL 证书错误传递数据模型
  */
 data class SslErrorData(

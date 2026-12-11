@@ -23,6 +23,19 @@ import androidx.webkit.WebViewFeature
 class WebCompatDelegate(private val webView: WebView) {
 
     private val defaultUserAgent: String = webView.settings.userAgentString
+
+    /**
+     * 把 WebView 的默认 UA 清洗成「普通手机浏览器」的样子。
+     *
+     * WebView 默认 UA 里带 `; wv` 标记和 `Version/4.0`，WebVPN 网关、WAF、
+     * CDN 都会据此识别并在高并发时区别对待——典型表现就是同样的地址，
+     * 系统浏览器能开、App 里直连 wfw 却报 ERR_CONNECTION_ABORTED。
+     * 去掉这两个标记后 UA 与 Chrome 移动版一致，能显著降低被掐断的概率。
+     */
+    private val browserLikeUserAgent: String = defaultUserAgent
+        .replace(Regex(";\\s*wv"), "")
+        .replace(Regex("\\s*Version/[\\d.]+"), "")
+
     private val requestInterceptor = WebViewRequestInterceptor()
 
     init {
@@ -46,7 +59,7 @@ class WebCompatDelegate(private val webView: WebView) {
                 useWideViewPort = false
                 loadWithOverviewMode = false
             } else {
-                userAgentString = defaultUserAgent
+                userAgentString = browserLikeUserAgent
                 layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
                 useWideViewPort = true
                 loadWithOverviewMode = true

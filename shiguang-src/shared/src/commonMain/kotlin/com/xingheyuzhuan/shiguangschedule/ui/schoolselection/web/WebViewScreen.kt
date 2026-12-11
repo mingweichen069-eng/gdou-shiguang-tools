@@ -2,6 +2,7 @@ package com.xingheyuzhuan.shiguangschedule.ui.schoolselection.web
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -29,6 +31,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -37,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,6 +67,8 @@ import com.xingheyuzhuan.shiguangschedule.data.repository.AppSettingsRepository
 import com.xingheyuzhuan.shiguangschedule.data.repository.CourseConversionRepository
 import com.xingheyuzhuan.shiguangschedule.ui.components.CourseTablePickerDialog
 import com.xingheyuzhuan.shiguangschedule.ui.components.ToastManager
+import com.xingheyuzhuan.shiguangschedule.ui.sync.SYNC_BACKUP_ENTRY_URL
+import com.xingheyuzhuan.shiguangschedule.ui.sync.SYNC_GATEWAY_URL
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncModule
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncSession
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncStage
@@ -206,7 +212,16 @@ fun WebViewScreen(
     // V43：导入过程中用全屏等待页把网页盖住，避免用户看到接口请求与页面跳转；
     // 只有停在「需要自己登录」的页面时才把网页让出来。
     var showSyncExitConfirm by remember { mutableStateOf(false) }
-    val showSyncWaiting = syncMode &&
+
+    // V46：主入口被网关掐断时的错误态。有它时必须让开等待页，
+    // 否则用户盯着一块「正在导入」的遮罩，永远看不到真正的原因。
+    var loadError by remember { mutableStateOf<WebLoadError?>(null) }
+    var loadFailCount by remember { mutableStateOf(0) }
+    // 当前用的是不是备用入口（netcheck），用于文案与重试保持一致
+    var usingBackupEntry by remember { mutableStateOf(false) }
+
+    val showSyncWaiting = loadError == null &&
+        syncMode &&
         (SyncSession.isRunning || SyncSession.stage == SyncStage.DONE) &&
         SyncSession.stage != SyncStage.PREPARING &&
         SyncSession.stage != SyncStage.LOGIN &&
@@ -594,6 +609,22 @@ fun WebViewScreen(
                 SyncSession.log("页面状态：" + state.trim('"'))
             }
             when {
+                // V46：网关的「无法访问目标服务器」是 HTTP 200 的正常页面，
+                // 不会触发 onReceivedError，只能靠内容认出来。这里必须优先命中，
+                // 否则会被下面的 portal 兜底当成「已进平台」，脚本在空 DOM 上白跑一轮。
+                state.contains("gateway_error") -> {
+                    SyncSession.loginPageVisible = true
+                    SyncSession.log("页面状态：网关错误页（目标服务器不可达）")
+                    SyncSession.markStage(
+                        SyncStage.LOGIN,
+                        if (usingBackupEntry)
+                            "备用入口也提示网关繁忙：请稍后重试，或点右上角回主入口"
+                        else
+                            "网关提示「目标服务器不可达」：可点右上角换用备用入口",
+                        0.12f
+                    )
+                }
+
                 state.contains("notice") -> {
                     if (noticeClicks < 4) {
                         noticeClicks += 1
@@ -740,6 +771,54 @@ fun WebViewScreen(
                 }
             }
         }
+    }
+
+    // ---------- V46：入口切换 / 连接异常恢复 ----------
+
+    // 进出网页都让同步中心重读一次 Cookie 状态，避免返回后卡片停在旧值
+    DisposableEffect(Unit) {
+        SyncSession.bumpSessionStamp()
+        onDispose { SyncSession.bumpSessionStamp() }
+    }
+
+    /** 打开指定入口；同一地址时直接重载，保证真的重新发一次请求 */
+    val openEntry: (String) -> Unit = { target ->
+        loadError = null
+        loadFailCount = 0
+        pageTitle = titleLoading
+        if (currentUrl != target) {
+            currentUrl = target          // 由 PlatformWebView 的 LaunchedEffect 触发加载
+        } else {
+            webViewController.loadUrl(target)
+        }
+    }
+
+    val retryLoad: () -> Unit = {
+        loadError = null
+        pageTitle = titleLoading
+        webViewController.reload()
+    }
+
+    /** 换备用入口：netcheck 会重新要一张票，从新会话进 wfw */
+    val switchToBackupEntry: () -> Unit = {
+        usingBackupEntry = true
+        SyncSession.log("切换到备用入口（netcheck 发卡机）")
+        openEntry(SYNC_BACKUP_ENTRY_URL)
+    }
+
+    val switchToMainEntry: () -> Unit = {
+        usingBackupEntry = false
+        SyncSession.log("切换回主入口（wfw 反代）")
+        openEntry(SYNC_GATEWAY_URL)
+    }
+
+    /** 会话彻底坏掉时：清 Cookie 让网关重新签票，代价是要重新登录一次 */
+    val resetSessionAndReload: () -> Unit = {
+        loadError = null
+        loadFailCount = 0
+        pageTitle = titleLoading
+        SyncSession.log("清除 WebView 登录态，重新走一次认证")
+        webViewController.clearSession()
     }
 
     val handleBackAction: () -> Unit = {
@@ -971,6 +1050,18 @@ fun WebViewScreen(
                 onTitleChange = { pageTitle = it },
                 onNavigateToSchedule = { onNavigate(Destination.CourseSchedule) },
                 onPageFinished = { finishedUrl ->
+                    // 错误页本身也会触发 onPageFinished（顺序在 onReceivedError 之后），
+                    // 所以不能用回调顺序判断成败，要看页面内容决定错误提示要不要收起。
+                    if (loadError != null) {
+                        coroutineScope.launch {
+                            delay(900)
+                            val state = evalJsSuspend(SYNC_PAGE_PROBE).trim('"')
+                            if (state.isNotBlank() && !state.contains("gateway_error")) {
+                                loadError = null
+                                loadFailCount = 0
+                            }
+                        }
+                    }
                     val jsPath = currentAssetJsPath
                     val isEmptyRoomPage = finishedUrl.contains("cdjy_cxKxcdlb") ||
                         finishedUrl.contains("gnmkdm=N2155")
@@ -1002,6 +1093,21 @@ fun WebViewScreen(
                             )
                         )
                     )
+                },
+                onLoadError = { err ->
+                    if (err.recoverable) {
+                        loadFailCount += 1
+                        loadError = err
+                        SyncSession.log("加载失败（${err.code}）：${err.description}")
+                        // 同步进行中遇到连接被掐断：把等待页让开，让用户看到真实原因和恢复按钮
+                        if (syncMode && SyncSession.isRunning) {
+                            SyncSession.markStage(
+                                SyncStage.LOGIN,
+                                "连接被中断：可重试，或点右上角换用备用入口",
+                                0.12f
+                            )
+                        }
+                    }
                 }
             )
 
@@ -1043,6 +1149,24 @@ fun WebViewScreen(
                     }
                 )
             }
+            val currentLoadError = loadError
+            if (currentLoadError != null) {
+                WebLoadErrorCard(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    error = currentLoadError,
+                    failCount = loadFailCount,
+                    usingBackupEntry = usingBackupEntry,
+                    onRetry = retryLoad,
+                    onSwitchEntry = {
+                        if (usingBackupEntry) switchToMainEntry() else switchToBackupEntry()
+                    },
+                    onResetSession = resetSessionAndReload,
+                    onDismiss = { loadError = null }
+                )
+            }
+
             WebDialogHost(uiEvents = uiEventsFlow)
         }
     }
@@ -1417,6 +1541,89 @@ private fun SyncProgressBanner(
 }
 
 /**
+ * V46：主框架加载失败的恢复卡片。
+ *
+ * 三条恢复路径按「代价从小到大」排：
+ * 重试（同一会话再请求一次）→ 换入口（重新要一张票）→ 清会话（彻底重登）。
+ * 同时把真实错误码露出来，避免用户只看到一片空白，也方便判断是不是网关的锅。
+ */
+@Composable
+private fun WebLoadErrorCard(
+    modifier: Modifier = Modifier,
+    error: WebLoadError,
+    failCount: Int,
+    usingBackupEntry: Boolean,
+    onRetry: () -> Unit,
+    onSwitchEntry: () -> Unit,
+    onResetSession: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "网页没能打开",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) { Text("关闭") }
+            }
+            Text(
+                if (failCount >= 2) {
+                    "已连续失败 $failCount 次。人多时网关会主动掐断连接，单纯重试往往无效，换入口或清除登录状态更容易恢复。"
+                } else {
+                    "教务网关中断了这次连接。可以先重试；仍然不行就换备用入口，它会重新取一张票。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                lineHeight = 18.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                error.description.ifBlank { "错误码 ${error.code}" },
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(14.dp)) {
+                    Text("重试")
+                }
+                Spacer(Modifier.width(10.dp))
+                Button(
+                    onClick = onSwitchEntry,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = cs.primary,
+                        contentColor = cs.onPrimary
+                    )
+                ) {
+                    Text(if (usingBackupEntry) "回主入口" else "用备用入口")
+                }
+            }
+            TextButton(
+                onClick = onResetSession,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Text("清除登录状态后重进", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+/**
  * 同步模式页面探针：只在页面里读状态，不做业务请求。
  * 返回：login（有密码框） / notice（教务提示页，已尝试点「已阅读」） /
  *       academic（已进平台） / portal（网关页且有内容） / unknown。
@@ -1468,6 +1675,7 @@ private val SYNC_PAGE_PROBE = """
   }
   if (clicked) return 'notice';
   if (hasPwd) return 'login';
+  if (/无法访问目标服务器|短暂繁忙|请稍候重试|自动重试|网页无法打开|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|ERR_TIMED_OUT|网络连接已中断/.test(text)) return 'gateway_error';
   if (/教学管理信息服务平台|学生课表|选课|考试安排|成绩查询|培养方案|我的课表/.test(text)) return 'academic';
   var href = '';
   try { href = String(location.href || ''); } catch(e){}
