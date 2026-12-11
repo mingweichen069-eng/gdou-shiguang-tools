@@ -5,21 +5,23 @@
 
 ## 下载
 
-**[广海拾光 V48（arm64-v8a，Android 8.0+）](release/广海拾光V48-arm64-v8a.apk)** · 6,294,442 字节 · 版本 2.1.1
+**[广海拾光 V49（arm64-v8a，Android 8.0+）](release/广海拾光V49-arm64-v8a.apk)** · 6,294,442 字节 · 版本 2.1.2
 
 ```
-SHA-256  50cabcdbd6967ae984d4efddf4e08ae8f3b734b2d4cfd1741699512e99ed43ef
-MD5      a80301d9f56129a6c9e98555c79a4ec5
+SHA-256  6afbd7a2fe18551180a68f1f72046d4f0688fb270957dff2397a61fa93f3ef4a
+MD5      e0be0c81d29451f577702e6ce6746e77
 ```
 
 - 从官方拾光课程表迁移：签名不同，**必须先卸载官方版**。
 - 覆盖本项目旧版本：直接升级，课表数据保留。
-- 详细说明见 [release/说明.md](release/说明.md)，改动记录见 [release/广海拾光V48-更新说明.md](release/广海拾光V48-更新说明.md)。
+- 历史版本安装包见 [Releases](../../releases) 页面。
+- 详细说明见 [release/说明.md](release/说明.md)，改动记录见 [release/广海拾光V49-更新说明.md](release/广海拾光V49-更新说明.md)。
 
 ## 这个版本做了什么
 
 | 版本 | 主要内容 |
 | --- | --- |
+| V49 | 同步中心：「一键同步全部数据」改名「开始同步选中数据」；同步内容改为弹窗选择；新增检查版本更新按钮；版本号 2.1.2 |
 | V48 | 关于页拆开「本版本更新」与「官方原软件更新」两个通道；版本号 2.1.1 |
 | V47 | 连接状态改读 WebView 真实 Cookie；「清除登录状态」真正生效；恢复 V45 顶栏布局 |
 | V46 | 识别网关错误页（`gateway_error`）不再静默失败；UA 改普通浏览器；报错恢复卡片 + netcheck 备用入口 |
@@ -27,8 +29,8 @@ MD5      a80301d9f56129a6c9e98555c79a4ec5
 | V44 | 默认显示周末课程、动态取色默认关闭；四 Tab 改胶囊 |
 | V43 | 全屏同步等待页，遮住接口请求与页面跳转 |
 
-完整说明见 [release/广海拾光V48-更新说明.md](release/广海拾光V48-更新说明.md)（覆盖 V46~V48），
-V41~V45 见 `release/历史更新说明/`。
+完整说明见 [release/广海拾光V49-更新说明.md](release/广海拾光V49-更新说明.md)，
+V46~V48 见 `release/历史更新说明/`。
 
 ## 仓库结构
 
@@ -45,7 +47,7 @@ release/          当前版本安装包与更新说明
 
 ## 源码与构建
 
-`shiguang-src/` 即当前 V48 源码，主要定制点：
+`shiguang-src/` 即当前 V49 源码，主要定制点：
 
 - **数据同步中心**：账号密码只在教务网页输入一次，登录态经 Cookie 保留；课程 / 成绩 / 考试 / 空教室按需勾选同步
 - **全屏同步等待页**：导入时遮住网页接口与跳转，任务清单随所选模块变化，配色跟随主题
@@ -59,7 +61,7 @@ release/          当前版本安装包与更新说明
 ```bash
 cd shiguang-src
 ./gradlew :shared:packSchoolsZip :androidApp:assembleRelease
-# 产物：androidApp/build/outputs/apk/release/shiguangschedule-v2.1.1-arm64-v8a-release.apk
+# 产物：androidApp/build/outputs/apk/release/shiguangschedule-v2.1.2-arm64-v8a-release.apk
 ```
 
 `local.properties`（SDK 路径）、`build/`、签名文件均未入库，需本地自行配置。
