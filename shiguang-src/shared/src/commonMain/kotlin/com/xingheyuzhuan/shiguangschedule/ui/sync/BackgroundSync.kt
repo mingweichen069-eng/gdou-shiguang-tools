@@ -1,19 +1,23 @@
 package com.xingheyuzhuan.shiguangschedule.ui.sync
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,12 +32,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xingheyuzhuan.shiguangschedule.Destination
 import com.xingheyuzhuan.shiguangschedule.ui.schoolselection.web.WebViewScreen
 import kotlinx.coroutines.delay
+import org.jetbrains.compose.resources.vectorResource
+import shiguangschedule.shared.generated.resources.Res
+import shiguangschedule.shared.generated.resources.check_24px
+import shiguangschedule.shared.generated.resources.close_24px
+import shiguangschedule.shared.generated.resources.refresh_24px
 
 /**
  * 后台导入宿主。
@@ -129,80 +139,93 @@ fun BackgroundSyncHost(onNavigate: (Destination) -> Unit) {
         }
 
         if (collapsed) {
-            SyncMiniBar(onExpand = { BackgroundSync.expand() })
+            SyncCornerBadge(onExpand = { BackgroundSync.expand() })
         }
     }
 }
 
-/** 收起后的底部进度条：显示阶段文案与百分比，点一下回到全屏 */
+/**
+ * 收起后的右上角角标：上方是百分比数字，下方是不停旋转的刷新图标，点一下回到全屏。
+ *
+ * 原来贴在底部的横条会被底部导航的三个 Tab 盖住一半，所以整体挪到右上角；
+ * 尺寸压到 40dp 左右，避开页面顶栏的操作按钮，跑完由转圈变成「完成 / 未完成」。
+ */
 @Composable
-private fun SyncMiniBar(onExpand: () -> Unit) {
+private fun SyncCornerBadge(onExpand: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val running = SyncSession.isRunning
     val stage = SyncSession.stage
     val progress = SyncSession.progress
 
-    val title = when {
-        running -> "正在后台导入…"
-        stage == SyncStage.DONE -> "后台导入完成"
-        stage == SyncStage.FAILED -> "后台导入未完成"
+    val pct = (progress * 100f).toInt().coerceIn(0, 100)
+    val finished = !running && (stage == SyncStage.DONE || stage == SyncStage.FAILED)
+
+    // 只在跑的时候转，结束时静止，避免「已经完成但还在转」的错觉
+    val angle = if (running) {
+        val transition = rememberInfiniteTransition(label = "bgSyncRotate")
+        val a by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "bgSyncAngle"
+        )
+        a
+    } else {
+        0f
+    }
+
+    val label = when {
+        running -> "$pct%"
+        stage == SyncStage.DONE -> "完成"
+        stage == SyncStage.FAILED -> "未完成"
         else -> "同步"
     }
-    val subtitle = when {
-        running -> SyncSession.stepText.ifBlank { "正在准备同步…" }
-        stage == SyncStage.DONE -> SyncSession.lastSummary.ifBlank { "已完成" }
-        stage == SyncStage.FAILED -> SyncSession.failure.ifBlank { "未完成，可回数据中心重试" }
-        else -> ""
+    val tint = if (finished && stage == SyncStage.FAILED) cs.error else cs.primary
+    val icon = when {
+        !finished -> vectorResource(Res.drawable.refresh_24px)
+        stage == SyncStage.DONE -> vectorResource(Res.drawable.check_24px)
+        else -> vectorResource(Res.drawable.close_24px)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Surface(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 14.dp, vertical = 16.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(top = 6.dp, end = 12.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .clickable { onExpand() },
-            shape = RoundedCornerShape(18.dp),
-            color = cs.surfaceContainerHigh,
-            tonalElevation = 4.dp,
-            shadowElevation = 10.dp
+            shape = RoundedCornerShape(14.dp),
+            color = cs.surfaceContainerHigh.copy(alpha = 0.95f),
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp
         ) {
             Column(
                 modifier = Modifier
-                    .background(cs.surfaceContainerHigh)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .background(cs.surfaceContainerHigh.copy(alpha = 0.95f))
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        title,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        if (running) "${(progress * 100).toInt()}% · 查看" else "点此查看",
-                        fontSize = 12.sp,
-                        color = cs.primary
-                    )
-                }
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        subtitle,
-                        fontSize = 11.sp,
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-                if (running) {
-                    Spacer(Modifier.height(2.dp))
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                Text(
+                    label,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = tint,
+                    lineHeight = 11.sp,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(2.dp))
+                Icon(
+                    imageVector = icon,
+                    contentDescription = "后台导入进度，点击查看",
+                    tint = tint,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(angle)
+                )
             }
         }
     }
