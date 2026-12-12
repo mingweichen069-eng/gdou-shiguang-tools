@@ -37,6 +37,8 @@ import com.xingheyuzhuan.shiguangschedule.ui.schoolselection.list.AdapterSelecti
 import com.xingheyuzhuan.shiguangschedule.ui.schoolselection.list.SchoolSelectionListScreen
 import com.xingheyuzhuan.shiguangschedule.ui.schoolselection.web.WebViewScreen
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncCenterScreen
+import com.xingheyuzhuan.shiguangschedule.ui.sync.BackgroundSync
+import com.xingheyuzhuan.shiguangschedule.ui.sync.BackgroundSyncHost
 import com.xingheyuzhuan.shiguangschedule.ui.settings.SettingsScreen
 import com.xingheyuzhuan.shiguangschedule.ui.settings.SettingsViewModel
 import com.xingheyuzhuan.shiguangschedule.ui.settings.additional.LanguageSettingScreen
@@ -170,34 +172,46 @@ fun AppNavigation(startDestination: Destination) {
         navHideFractionProvider = { navHideFraction }
     ) { innerPadding ->
         CompositionLocalProvider(LocalScaffoldPadding provides innerPadding) {
-            NavDisplay(
-                backStack = backStack,
-                onBack = onBack,
-                modifier = Modifier.fillMaxSize(),
-                transitionSpec = { transitionSpec },
-                popTransitionSpec = { popTransitionSpec },
-                predictivePopTransitionSpec = { predictivePopTransitionSpec },
-                entryDecorators = listOf(
-                    rememberSaveableStateHolderNavEntryDecorator(),
-                    rememberViewModelStoreNavEntryDecorator()
-                )
-            ) { key ->
-                val destination = key as Destination
+            // 后台导入层叠在所有页面之上：点「更新数据」后 WebView 挂在这里，
+            // 收起时只有 1dp + 底部进度条，用户照常逛别的页面，导入不会中断
+            androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+                NavDisplay(
+                    backStack = backStack,
+                    onBack = onBack,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = { transitionSpec },
+                    popTransitionSpec = { popTransitionSpec },
+                    predictivePopTransitionSpec = { predictivePopTransitionSpec },
+                    entryDecorators = listOf(
+                        rememberSaveableStateHolderNavEntryDecorator(),
+                        rememberViewModelStoreNavEntryDecorator()
+                    )
+                ) { key ->
+                    val destination = key as Destination
 
-                NavEntry(
-                    key = key,
-                    metadata = metadata {
-                        put(ShiguangNavMetadata.IsMainScreenKey, destination.isMainScreen)
+                    NavEntry(
+                        key = key,
+                        metadata = metadata {
+                            put(ShiguangNavMetadata.IsMainScreenKey, destination.isMainScreen)
+                        }
+                    ) {
+                        Surface(modifier = Modifier.fillMaxSize()) {
+                            ScreenContent(
+                                targetDest = destination,
+                                onNavigate = onNavigate,
+                                onBack = onBack,
+                                onNavHideFractionChanged = { navHideFraction = it }
+                            )
+                        }
                     }
-                ) {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        ScreenContent(
-                            targetDest = destination,
-                            onNavigate = onNavigate,
-                            onBack = onBack,
-                            onNavHideFractionChanged = { navHideFraction = it }
-                        )
-                    }
+                }
+
+                BackgroundSyncHost(onNavigate = onNavigate)
+
+                // 全屏导入时用户还能点底部导航切换页面：一切页就把导入收到后台，
+                // 否则新页面被导入页盖住，看起来像点了没反应
+                LaunchedEffect(currentDestination) {
+                    if (BackgroundSync.hosted && !BackgroundSync.collapsed) BackgroundSync.collapse()
                 }
             }
         }

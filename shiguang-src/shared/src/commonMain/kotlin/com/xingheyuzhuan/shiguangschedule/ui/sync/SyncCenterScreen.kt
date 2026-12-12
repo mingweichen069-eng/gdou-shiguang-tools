@@ -148,8 +148,11 @@ fun SyncCenterScreen(
     var showRevokeConfirm by remember { mutableStateOf(false) }
     var pendingSkipEmptyRoom by remember { mutableStateOf(false) }
 
-    // V49：同步内容清单不再常驻页面，改为点「开始同步选中数据」后弹出的小框
+    // V49：同步内容清单不再常驻页面，改为点「更新数据」后弹出的小框
     var showPicker by remember { mutableStateOf(false) }
+    // V56：勾「排名 / 空教室」时提示一次「导入较慢」，避免用户不知道要等
+    var showSlowHint by remember { mutableStateOf(false) }
+    var pendingSlowModule by remember { mutableStateOf<SyncModule?>(null) }
 
     // 内置教务系统卡下方的「检查版本更新」：只查本版本仓库，不走官方渠道
     var updateStatus by remember { mutableStateOf<UpdateStatus>(UpdateStatus.Idle) }
@@ -176,6 +179,7 @@ fun SyncCenterScreen(
     /** 某个模块本地是否已有数据（弹窗里给「已有数据 / 暂无数据」用） */
     fun moduleHasData(module: SyncModule): Boolean = when (module) {
         SyncModule.EXAM_GRADE -> hasAcademicData
+        SyncModule.RANK -> !academic?.rankBoard?.rows.isNullOrEmpty()
         SyncModule.COURSE -> lastImportTime.isNotBlank()
         SyncModule.EMPTY_ROOM -> hasEmptyRoomData
         else -> false
@@ -185,6 +189,8 @@ fun SyncCenterScreen(
     fun moduleLastText(module: SyncModule): String = when (module) {
         SyncModule.EXAM_GRADE ->
             SyncSession.moduleTimeText[module] ?: formatSavedAt(academic?.savedAt)
+        SyncModule.RANK ->
+            SyncSession.moduleTimeText[module] ?: formatSavedAt(academic?.rankBoard?.savedAt)
         SyncModule.COURSE ->
             SyncSession.moduleTimeText[module] ?: formatSavedAt(lastImportTime)
         SyncModule.EMPTY_ROOM ->
@@ -207,15 +213,9 @@ fun SyncCenterScreen(
     fun startSync(skipEmptyRoom: Boolean) {
         if (SyncSession.selectedTasks.isEmpty()) return
         SyncSession.beginRun(skipEmptyRoom)
-        onNavigate(
-            Destination.WebView(
-                initialUrl = SYNC_GATEWAY_URL,
-                assetJsPath = "GDOU/gdou_wecom.js",
-                // 同步流程全部自动执行，底部手动导入栏隐藏，避免入口分散
-                showImportBar = false,
-                syncMode = true
-            )
-        )
+        // V56：不再跳到导航栈里的网页，而是挂到根布局的后台宿主上。
+        // 这样点完「更新数据」可以直接去别的页面，导入在后台继续跑。
+        BackgroundSync.launch()
     }
 
     fun requestSync() {
@@ -357,7 +357,7 @@ fun SyncCenterScreen(
                                     modifier = Modifier.size(19.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("开始同步选中数据", fontWeight = FontWeight.SemiBold)
+                                Text("更新数据", fontWeight = FontWeight.SemiBold)
                             }
                             Spacer(Modifier.height(10.dp))
                             Text(
@@ -413,8 +413,8 @@ fun SyncCenterScreen(
 
             item(key = "hint") {
                 Text(
-                    "点「开始同步选中数据」可以勾选要更新的模块；首次同步会打开教务登录页，" +
-                        "登录一次即可，之后自动开始导入。空教室约需 1 分钟，请保持应用在前台。",
+                    "点「更新数据」可以勾选要更新的模块；导入会转到后台继续，" +
+                        "你可以先去别的页面，跑完了自动写入本地数据，底部进度条点一下可以看进度。",
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.outline,
                     lineHeight = 17.sp
@@ -456,10 +456,18 @@ fun SyncCenterScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    SyncSession.selected = if (checked) {
-                                        SyncSession.selected - module
+                                    val willCheck = !checked
+                                    val slow = module == SyncModule.RANK || module == SyncModule.EMPTY_ROOM
+                                    if (willCheck && slow && !SyncSession.slowModuleHintShown) {
+                                        // 先弹一次提示，用户确认后再勾上
+                                        pendingSlowModule = module
+                                        showSlowHint = true
                                     } else {
-                                        SyncSession.selected + module
+                                        SyncSession.selected = if (checked) {
+                                            SyncSession.selected - module
+                                        } else {
+                                            SyncSession.selected + module
+                                        }
                                     }
                                 }
                                 .padding(vertical = 6.dp),
@@ -505,6 +513,42 @@ fun SyncCenterScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPicker = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // 勾选「排名 / 空教室」时提示一次：这两项慢，但可以后台跑
+    if (showSlowHint) {
+        val target = pendingSlowModule
+        AlertDialog(
+            onDismissRequest = {
+                showSlowHint = false
+                pendingSlowModule = null
+                SyncSession.slowModuleHintShown = true
+            },
+            title = { Text("这两项导入较慢") },
+            text = {
+                Text(
+                    "平均学分绩点排名约需 1.5–2 分钟，空教室约需 1 分钟。\n" +
+                        "点「更新数据」后会转到后台导入，你可以先去别的页面，跑完自动写入，" +
+                        "底部进度条点一下就能看进度。\n\n是否继续选中？",
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSlowHint = false
+                    SyncSession.slowModuleHintShown = true
+                    if (target != null) SyncSession.selected = SyncSession.selected + target
+                    pendingSlowModule = null
+                }) { Text("继续选中") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showSlowHint = false
+                    SyncSession.slowModuleHintShown = true
+                    pendingSlowModule = null
+                }) { Text("暂不选中") }
             }
         )
     }

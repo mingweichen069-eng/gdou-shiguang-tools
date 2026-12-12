@@ -202,11 +202,8 @@ actual fun PlatformWebView(
         androidController?.webViewInstance?.let { wv ->
             val delegate = WebCompatDelegate(wv)
             delegate.enhanceSettings(isDesktopMode)
-            if (isDesktopMode) {
-                wv.setInitialScale(100)
-            } else {
-                wv.setInitialScale(0)
-            }
+            // V54：电脑版交给「宽视口 + 总览缩放」自适应，不再钉死 100% 缩放
+            wv.setInitialScale(0)
 
             val currentRealUrl = wv.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: url
             if (currentRealUrl.isNotBlank() && currentRealUrl != "about:blank") {
@@ -230,11 +227,7 @@ actual fun PlatformWebView(
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
 
-                    if (isDesktopMode) {
-                        setInitialScale(100)
-                    } else {
-                        setInitialScale(0)
-                    }
+                    setInitialScale(0)
 
                     androidController?.webViewInstance = this
 

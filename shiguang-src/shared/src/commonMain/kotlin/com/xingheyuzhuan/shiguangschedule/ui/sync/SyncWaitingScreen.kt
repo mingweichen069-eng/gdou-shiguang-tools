@@ -311,14 +311,15 @@ fun SyncWaitingScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "请保持应用在前台",
+                                "可以先放到后台",
                                 color = cs.onSurface,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                "同步期间请勿关闭应用，完成后会自动返回数据同步中心。",
+                                "点左上角返回可把导入转到后台继续，底部进度条随时点回来；" +
+                                    "跑完自动写入本地数据。",
                                 color = cs.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
                                 lineHeight = 17.sp
@@ -430,6 +431,7 @@ private fun activeModulesOfStage(): Set<SyncModule> = when (SyncSession.stage) {
         if (SyncSession.runModules.contains(SyncModule.COURSE)) add(SyncModule.COURSE)
         if (SyncSession.runModules.contains(SyncModule.EXAM_GRADE)) add(SyncModule.EXAM_GRADE)
     }
+    SyncStage.RANK -> setOf(SyncModule.RANK)
     SyncStage.EMPTY_ROOM -> setOf(SyncModule.EMPTY_ROOM)
     else -> emptySet()
 }
@@ -443,7 +445,8 @@ private fun stageFraction(total: Int): Float {
     val p = SyncSession.progress
     if (total <= 1) return p.coerceIn(0.06f, 1f)
     return when (SyncSession.stage) {
-        SyncStage.ACADEMIC -> ((p - 0.30f) / 0.44f)
+        SyncStage.ACADEMIC -> ((p - 0.30f) / 0.36f)
+        SyncStage.RANK -> ((p - 0.66f) / 0.10f)
         SyncStage.EMPTY_ROOM -> ((p - 0.74f) / 0.26f)
         else -> p
     }.coerceIn(0.08f, 1f)
@@ -459,6 +462,7 @@ private fun waitingStepText(modules: List<SyncModule>): String = when (SyncSessi
         modules.contains(SyncModule.COURSE) -> "正在获取课程与作息……"
         else -> "正在获取考试与成绩……"
     }
+    SyncStage.RANK -> "正在查询平均学分绩点排名……"
     SyncStage.EMPTY_ROOM -> "正在获取空教室安排……"
     SyncStage.DONE -> "整理完成，正在返回……"
     SyncStage.FAILED -> SyncSession.failure.ifBlank { "同步未完成" }
@@ -468,12 +472,14 @@ private fun waitingStepText(modules: List<SyncModule>): String = when (SyncSessi
 private fun taskSubtitle(module: SyncModule, state: WaitTaskState): String = when (state) {
     WaitTaskState.DONE -> when (module) {
         SyncModule.EXAM_GRADE -> "已完成 · 考试与成绩数据已获取"
+        SyncModule.RANK -> "已完成 · 官方平均学分绩点与名次已获取"
         SyncModule.COURSE -> "已完成 · 课程与作息已更新"
         SyncModule.EMPTY_ROOM -> "已完成 · 空教室数据已更新"
         SyncModule.PORTAL -> "已完成"
     }
     WaitTaskState.RUNNING -> when (module) {
         SyncModule.EXAM_GRADE -> "正在读取考试时间、考场与成绩信息"
+        SyncModule.RANK -> "正在读取教务官方的平均学分绩点与名次"
         SyncModule.COURSE -> "正在读取课程、上课时间与教室"
         SyncModule.EMPTY_ROOM -> "正在汇总近期空教室，约需 1 分钟"
         SyncModule.PORTAL -> "正在打开教务系统"

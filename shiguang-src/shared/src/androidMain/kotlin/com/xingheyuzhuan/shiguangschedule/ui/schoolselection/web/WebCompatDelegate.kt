@@ -55,9 +55,14 @@ class WebCompatDelegate(private val webView: WebView) {
 
             if (isDesktopMode) {
                 userAgentString = DESKTOP_USER_AGENT
+                // V54：电脑版必须开「宽视口 + 总览缩放」。
+                // 之前是 useWideViewPort=false + setInitialScale(100)，等于把布局视口钉成手机宽度，
+                // 电脑版页面被压进 400px 里重排，看起来就是「缩写的手机版教务」。
+                // 打开宽视口后 WebView 用 980px 布局、再整体缩放适应屏幕，才是真正的电脑版。
                 layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
-                useWideViewPort = false
-                loadWithOverviewMode = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                textZoom = 100
             } else {
                 userAgentString = browserLikeUserAgent
                 layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL

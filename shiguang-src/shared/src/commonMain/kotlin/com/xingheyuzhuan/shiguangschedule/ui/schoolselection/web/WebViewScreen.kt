@@ -68,6 +68,9 @@ import com.xingheyuzhuan.shiguangschedule.data.repository.CourseConversionReposi
 import com.xingheyuzhuan.shiguangschedule.ui.components.CourseTablePickerDialog
 import com.xingheyuzhuan.shiguangschedule.ui.components.ToastManager
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SYNC_BACKUP_ENTRY_URL
+import com.xingheyuzhuan.shiguangschedule.ui.today.RankFilterStore
+import com.xingheyuzhuan.shiguangschedule.ui.sync.clearGatewaySessionCookies
+import com.xingheyuzhuan.shiguangschedule.ui.sync.hasGatewaySessionCookie
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SYNC_GATEWAY_URL
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncModule
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncSession
@@ -158,6 +161,8 @@ fun WebViewScreen(
     emptyRoomTodayExists: Boolean = false,
     /** 数据同步中心驱动的自动同步：自动登录 + 两段导入 + 读条 */
     syncMode: Boolean = false,
+    /** V56：同步被收起到后台（1dp）时不接管返回键、也不画等待页，JS 继续在页面里跑 */
+    backgroundCollapsed: Boolean = false,
     viewModel: WebViewModel = koinViewModel()
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -189,6 +194,9 @@ fun WebViewScreen(
 
     var expanded by remember { mutableStateOf(false) }
     var isDesktopMode by remember { mutableStateOf(false) }
+    // V54：切换电脑版前，若已有登录会话，先问一句要不要清掉重登
+    // （手机版会话跳电脑版时经常还落在手机版页面上，清一次最稳）
+    var pendingDesktopSwitch by remember { mutableStateOf(false) }
     var isEditingUrl by remember { mutableStateOf(startedEmpty) }
     var isDevToolsEnabled by remember { mutableStateOf(false) }
     var showCourseTablePicker by remember { mutableStateOf(false) }
@@ -202,6 +210,9 @@ fun WebViewScreen(
     var noticeClicks by remember { mutableStateOf(0) }
     var emptyRoomAttempts by remember { mutableStateOf(0) }
     var lastEmptyRoomUrl by remember { mutableStateOf("") }
+    // V53：排名阶段（教务「平均学分绩点排名查询」）
+    var rankAttempts by remember { mutableStateOf(0) }
+    var lastRankUrl by remember { mutableStateOf("") }
     var lastProbeState by remember { mutableStateOf("") }
     // V40：自动登录改由 Kotlin 侧驱动，这个标记防止重复起循环
     var loginLoopActive by remember { mutableStateOf(false) }
@@ -263,6 +274,28 @@ fun WebViewScreen(
     fun emptyRoomUrl(): String =
         EMPTY_ROOM_SYNC_URL + "&sgdate=" + SyncSession.runDate + "&sgpolicy=auto"
 
+    /** V53：排名查询页（教务「平均学分绩点排名查询」，目录 cjpmtj） */
+    fun rankUrl(): String = RANK_QUERY_URL
+
+    /**
+     * V54：排名筛选条件前置注入。
+     * 成绩页那张蓝卡的「筛选 → 查询排名」把条件写进 RankFilterStore，
+     * 这里拼成 window.__sgRankFilter 交给 gdou_rank.js，由它把教务页的
+     * 单选框 / 复选框 / 下拉框调成同样条件后再点「查询」。
+     */
+    val rankBootstrapScript = remember(RankFilterStore.current, RankFilterStore.importTerms) {
+        val f = RankFilterStore.current
+        val scopes = f.courseScopes.joinToString("\",\"") { it }
+        // 列表为空时必须输出 []，不能输出 [""]，否则脚本会拿到一个空学期组合
+        val terms = RankFilterStore.importTerms
+            .filter { it.isNotBlank() }
+            .joinToString("\",\"") { it.replace("\\", "").replace("\"", "") }
+        val termsJson = if (terms.isBlank()) "" else "\"$terms\""
+        "window.__sgRankFilter = {\"scope\":\"${f.scope}\",\"startTerm\":\"${f.startTerm}\"," +
+            "\"endTerm\":\"${f.endTerm}\",\"statMode\":\"${f.statMode}\"," +
+            "\"courseScopes\":[\"$scopes\"],\"importTerms\":[$termsJson]};\n"
+    }
+
     /** 空教室脚本的日期 / 缓存策略前置注入（同步模式下用本次同步中心日期） */
     val effectiveQueryDate = if (syncMode) SyncSession.runDate else queryDate
     val emptyRoomBootstrapScript = remember(effectiveQueryDate, cachePolicy) {
@@ -288,6 +321,9 @@ fun WebViewScreen(
                 // 空教室查询：注入选定日期与缓存策略；其他适配器脚本不受影响。
                 if (jsPath.contains("emptyroom")) {
                     jsCode = emptyRoomBootstrapScript + jsCode
+                }
+                if (jsPath.contains("gdou_rank")) {
+                    jsCode = rankBootstrapScript + jsCode
                 }
                 // V30 一体化导入：把空教室模块与全量导入脚本一起注入。
                 // 空教室脚本只定义 window.__sgRunEmptyRoomImport，不自动执行；
@@ -330,6 +366,9 @@ fun WebViewScreen(
                 if (!emptyRoomBootstrapScript.isEmpty()) {
                     jsCode = emptyRoomBootstrapScript + jsCode
                 }
+                if (jsPath.contains("gdou_rank")) {
+                    jsCode = rankBootstrapScript + jsCode
+                }
                 bridgeHandler.setImportTableId(null)
                 webViewController.executeScript(wrapAdapterScript(jsCode))
             }
@@ -359,7 +398,20 @@ fun WebViewScreen(
                 }
                 fun proceed() {
                     if (done.isNotEmpty()) SyncSession.recordSuccess(done)
-                    if (SyncSession.selected.contains(SyncModule.EMPTY_ROOM) && !SyncSession.skipEmptyRoom) {
+                    // V53：排名紧接在成绩之后（同一登录态、只多几秒），再走空教室（最慢）
+                    if (SyncSession.selected.contains(SyncModule.RANK)) {
+                        rankAttempts = 0
+                        lastRankUrl = ""
+                        SyncSession.markStage(
+                            SyncStage.RANK,
+                            "正在查询平均学分绩点排名…",
+                            0.68f
+                        )
+                        currentAssetJsPath = "GDOU/gdou_rank.js"
+                        SyncSession.log("课程 / 成绩保存完成，准备查询平均学分绩点排名")
+                        SyncSession.loginPageVisible = false
+                        currentUrl = rankUrl()
+                    } else if (SyncSession.selected.contains(SyncModule.EMPTY_ROOM) && !SyncSession.skipEmptyRoom) {
                         loginAttempts = 0
                         SyncSession.markStage(
                             SyncStage.EMPTY_ROOM,
@@ -397,6 +449,34 @@ fun WebViewScreen(
                 }
             }
 
+            SyncStage.RANK -> {
+                // 排名阶段结算：脚本置 __sgRankDone 才算成功，之后继续空教室或收尾
+                webViewController.evaluateJavascript("window.__sgRankDone === true") { raw ->
+                    if (raw?.contains("true") == true) {
+                        SyncSession.recordSuccess(listOf(SyncModule.RANK))
+                    } else {
+                        SyncSession.recordFailure(listOf(SyncModule.RANK))
+                    }
+                    if (SyncSession.selected.contains(SyncModule.EMPTY_ROOM) && !SyncSession.skipEmptyRoom) {
+                        loginAttempts = 0
+                        emptyRoomAttempts = 0
+                        lastEmptyRoomUrl = ""
+                        SyncSession.markStage(
+                            SyncStage.EMPTY_ROOM,
+                            "正在导入空教室（约 1 分钟）…",
+                            0.74f
+                        )
+                        currentAssetJsPath = "GDOU/gdou_emptyroom.js"
+                        SyncSession.log("排名阶段结束，准备切到空教室页")
+                        SyncSession.loginPageVisible = false
+                        currentUrl = emptyRoomUrl()
+                    } else {
+                        SyncSession.finishSuccess()
+                        leaveAndReturn()
+                    }
+                }
+            }
+
             SyncStage.EMPTY_ROOM -> {
                 SyncSession.recordSuccess(listOf(SyncModule.EMPTY_ROOM))
                 SyncSession.finishSuccess()
@@ -418,10 +498,24 @@ fun WebViewScreen(
             // 重试时允许重新走一轮自动登录
             loginLoopActive = false
             loginAttempts = 0
-            // 只勾选了空教室：课程/成绩都不用抓，直接进空教室页，省一次页面抓取
+            // 只勾选了排名 / 空教室：课程与成绩都不用抓，直接进对应页面
             val hasAcademicTask = SyncSession.selected.contains(SyncModule.EXAM_GRADE) ||
                 SyncSession.selected.contains(SyncModule.COURSE)
             if (!hasAcademicTask) {
+                if (SyncSession.selected.contains(SyncModule.RANK)) {
+                    rankAttempts = 0
+                    lastRankUrl = ""
+                    SyncSession.markStage(
+                        SyncStage.RANK,
+                        "正在查询平均学分绩点排名…",
+                        0.4f
+                    )
+                    currentAssetJsPath = "GDOU/gdou_rank.js"
+                    SyncSession.log("仅勾选排名，直接进入排名查询页")
+                    SyncSession.loginPageVisible = false
+                    currentUrl = rankUrl()
+                    return@launch
+                }
                 SyncSession.markStage(SyncStage.EMPTY_ROOM, "正在导入空教室（约 1 分钟）…", 0.3f)
                 currentAssetJsPath = "GDOU/gdou_emptyroom.js"
                 SyncSession.log("仅勾选空教室，直接进入空教室页")
@@ -489,6 +583,27 @@ fun WebViewScreen(
                         onBack()
                     }
                 }
+                SyncStage.RANK -> {
+                    if (elapsed >= 180) {
+                        SyncSession.recordFailure(listOf(SyncModule.RANK))
+                        SyncSession.log("排名：阶段超时，跳过排名")
+                        if (SyncSession.selected.contains(SyncModule.EMPTY_ROOM) && !SyncSession.skipEmptyRoom) {
+                            loginAttempts = 0
+                            emptyRoomAttempts = 0
+                            lastEmptyRoomUrl = ""
+                            SyncSession.markStage(
+                                SyncStage.EMPTY_ROOM,
+                                "正在导入空教室（约 1 分钟）…",
+                                0.74f
+                            )
+                            currentAssetJsPath = "GDOU/gdou_emptyroom.js"
+                            currentUrl = emptyRoomUrl()
+                        } else {
+                            SyncSession.finishSuccess()
+                            onBack()
+                        }
+                    }
+                }
                 SyncStage.EMPTY_ROOM -> {
                     if (elapsed >= 300) {
                         SyncSession.recordFailure(listOf(SyncModule.EMPTY_ROOM))
@@ -525,15 +640,18 @@ fun WebViewScreen(
      * 这里改成每轮都由 App 主动注入「填写 → JS 点击 → 原生触摸点击 → 提交表单」，
      * 文档无论重建多少次，下一轮都在新文档上重新执行。
      */
-    suspend fun runAutoLoginLoop(forEmptyRoom: Boolean, onSettled: suspend () -> Unit) {
+    suspend fun runAutoLoginLoop(
+        forEmptyRoom: Boolean,
+        expected: SyncStage = if (forEmptyRoom) SyncStage.EMPTY_ROOM else SyncStage.LOGIN,
+        onSettled: suspend () -> Unit
+    ) {
         val u = SyncSession.username
         val p = SyncSession.password
         var round = 0
         var settled = false
         while (round < 5 && !SyncSession.needsManualLogin) {
-            if (forEmptyRoom) {
-                if (SyncSession.stage != SyncStage.EMPTY_ROOM) break
-            } else if (SyncSession.stage != SyncStage.LOGIN) break
+            // V53：不再写死「空教室 / 登录」两态，改为跟随调用方给出的阶段
+            if (SyncSession.stage != expected) break
             round += 1
             val fill = evalJsSuspend(buildAutoLoginFillScript(u, p)).trim('"')
             if (fill.isBlank() || fill == "null") {
@@ -773,12 +891,86 @@ fun WebViewScreen(
         }
     }
 
-    // ---------- V46：入口切换 / 连接异常恢复 ----------
+    /**
+     * V53 排名阶段：教务「平均学分绩点排名查询」。
+     *
+     * 与空教室同样的套路：先只判断「要不要登录」，其余交给脚本。
+     * 脚本第一趟负责找页面并跳转（跳转会重载页面，onPageFinished 会再次进到这里），
+     * 第二趟负责勾「主修 / 最大值」、点查询、解析表格，并置 __sgRankDone。
+     */
+    fun runRankStage() {
+        if (!syncMode) return
+        SyncSession.markStage(SyncStage.RANK, "正在查询平均学分绩点排名…", 0.68f)
+        SyncSession.log("排名：开始处理 " + webViewController.currentUrl)
+        webViewController.evaluateJavascript(SYNC_PAGE_PROBE) { raw ->
+            val state = raw.orEmpty()
+            if (state.contains("login") && SyncSession.manualLoginMode) {
+                SyncSession.loginPageVisible = true
+                SyncSession.log("排名：需要登录，等待用户在网页登录")
+                SyncSession.markStage(
+                    SyncStage.RANK,
+                    "排名页需要登录：请在网页登录，登录后会自动继续",
+                    0.68f
+                )
+                return@evaluateJavascript
+            }
+            if (state.contains("login") && loginAttempts < 4 && SyncSession.canAuthorize && !loginLoopActive) {
+                loginAttempts += 1
+                loginLoopActive = true
+                SyncSession.log("排名：检测到登录页（第 " + loginAttempts + " 次），自动登录")
+                coroutineScope.launch {
+                    runAutoLoginLoop(false, SyncStage.RANK) {
+                        delay(800)
+                        lastRankUrl = ""
+                        webViewController.loadUrl(rankUrl())
+                    }
+                }
+                return@evaluateJavascript
+            }
 
+            SyncSession.loginPageVisible = false
+            coroutineScope.launch {
+                delay(400)
+                // 复用空教室的注入通道（按资源路径取脚本注入），脚本内部自行判断页面
+                executeEmptyRoomAutomatically("GDOU/gdou_rank.js")
+                // 轮询脚本结果：1 = 成功，0 = 脚本已明确失败，2 = 还在等页面
+                // V56：导入时要一次抓「学期 × 范围 × 统计方式 × 课程范围」矩阵（脚本内 100 秒预算），
+                // 轮询放宽到 240 秒，避免抓到一半被判定超时
+                var outcome = "2"
+                for (i in 0 until 240) {
+                    delay(1000)
+                    val r = evalJsSuspend(
+                        "(window.__sgRankDone===true)?'1':((window.__sgLastTaskOk===false)?'0':'2')"
+                    ).trim('"')
+                    outcome = r
+                    if (r == "1" || r == "0") break
+                }
+                if (outcome == "1") {
+                    SyncSession.log("排名：查询成功")
+                    syncOnTaskCompleted?.invoke()
+                } else if (rankAttempts < 1) {
+                    rankAttempts += 1
+                    SyncSession.log("排名：第一次未拿到数据（" + outcome + "），重载页面重试")
+                    lastRankUrl = ""
+                    webViewController.loadUrl(rankUrl())
+                } else {
+                    SyncSession.recordFailure(listOf(SyncModule.RANK))
+                    SyncSession.log("排名：两次未拿到数据，跳过排名")
+                    syncOnTaskCompleted?.invoke()
+                }
+            }
+        }
+    }
+
+    // ---------- V46：入口切换 / 连接异常恢复 ----------
     // 进出网页都让同步中心重读一次 Cookie 状态，避免返回后卡片停在旧值
     DisposableEffect(Unit) {
         SyncSession.bumpSessionStamp()
-        onDispose { SyncSession.bumpSessionStamp() }
+        onDispose {
+            SyncSession.bumpSessionStamp()
+            // 只查排名的小任务中途被返回键打断时，把同步中心的选择还原
+            SyncSession.endRankOnlyRunIfNeeded()
+        }
     }
 
     /** 打开指定入口；同一地址时直接重载，保证真的重新发一次请求 */
@@ -825,6 +1017,9 @@ fun WebViewScreen(
         if (showSyncWaiting && SyncSession.isRunning) {
             // 等待页期间返回：先确认，避免误触把正在跑的导入流程杀掉
             showSyncExitConfirm = true
+        } else if (syncMode && !SyncSession.isRunning) {
+            // 同步已经结束（成功 / 失败）：直接关掉后台页，回到原来的页面
+            onBack()
         } else if (isEditingUrl) {
             isEditingUrl = false
             val rawUrl = webViewController.currentUrl
@@ -839,7 +1034,8 @@ fun WebViewScreen(
         }
     }
 
-    PlatformBackHandler(enabled = true, onBack = handleBackAction)
+    // 收起到后台时不接管返回键：否则用户在别的页面按返回会弹「同步进行中」
+    PlatformBackHandler(enabled = !backgroundCollapsed, onBack = handleBackAction)
 
     val onSearch: (String) -> Unit = { query ->
         val trimmed = query.trim()
@@ -948,14 +1144,19 @@ fun WebViewScreen(
                                 DropdownMenuItem(
                                     text = { Text(stringResource(switchTextId)) },
                                     onClick = {
-                                        val realUrl = webViewController.currentUrl
-                                        if (realUrl.isNotBlank() && realUrl != "about:blank") {
-                                            currentUrl = realUrl
-                                        }
-                                        isDesktopMode = !isDesktopMode
-                                        val tText = if (isDesktopMode) toastSwitchedToDesktop else toastSwitchedToPhone
-                                        ToastManager.show(tText)
                                         expanded = false
+                                        if (!isDesktopMode && hasGatewaySessionCookie()) {
+                                            // 已登录时切电脑版，交给用户选「清登录态重登」还是「直接切」
+                                            pendingDesktopSwitch = true
+                                        } else {
+                                            val realUrl = webViewController.currentUrl
+                                            if (realUrl.isNotBlank() && realUrl != "about:blank") {
+                                                currentUrl = realUrl
+                                            }
+                                            isDesktopMode = !isDesktopMode
+                                            val tText = if (isDesktopMode) toastSwitchedToDesktop else toastSwitchedToPhone
+                                            ToastManager.show(tText)
+                                        }
                                     },
                                     leadingIcon = {
                                         Icon(
@@ -1072,6 +1273,12 @@ fun WebViewScreen(
                                 lastEmptyRoomUrl = finishedUrl
                                 runEmptyRoomStage()
                             }
+                        } else if (SyncSession.stage == SyncStage.RANK) {
+                            // 排名脚本会自己跳转一次（门户 → 排名页），跳转后重新注入才走「查询」分支
+                            if (finishedUrl != lastRankUrl) {
+                                lastRankUrl = finishedUrl
+                                runRankStage()
+                            }
                         } else {
                             // 关键：改按页面内容判断（是否有密码框 / 是否提示页 / 是否已进平台），
                             // 不再看 URL —— 登录成功后地址里仍可能带 login，之前就是卡在这里。
@@ -1080,6 +1287,13 @@ fun WebViewScreen(
                     } else if (jsPath != null && jsPath.contains("gdou_emptyroom") && isEmptyRoomPage) {
                         // 不在这里判断登录状态：把脚本注入进去，由脚本等待页面就绪并去重。
                         // 登录页执行会安全跳过；登录后跳回空教室页会再次注入并真正导入。
+                        executeEmptyRoomAutomatically(jsPath)
+                    } else if (jsPath != null && jsPath.contains("gdou_rank") &&
+                        !finishedUrl.contains("authserver") && !finishedUrl.contains("login")
+                    ) {
+                        // V53：「排名」页里的「查询」按钮走这条——每加载完一页就注入，
+                        // 脚本自己判断在不在排名页：不在就去菜单里找并跳转，在了就点查询取数。
+                        // 登录页不注入，避免脚本在登录表单上找按钮。
                         executeEmptyRoomAutomatically(jsPath)
                     }
                 },
@@ -1131,24 +1345,6 @@ fun WebViewScreen(
                     }
                 )
             }
-            if (syncMode && (SyncSession.isRunning || SyncSession.needsManualLogin)) {
-                SyncProgressBanner(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    onContinueManually = {
-                        if (SyncSession.stage == SyncStage.EMPTY_ROOM) {
-                            SyncSession.needsManualLogin = false
-                            emptyRoomAttempts = 0
-                            lastEmptyRoomUrl = ""
-                            SyncSession.log("用户点重试：重新打开空教室页")
-                            webViewController.loadUrl(emptyRoomUrl())
-                        } else {
-                            startAcademicSync()
-                        }
-                    }
-                )
-            }
             val currentLoadError = loadError
             if (currentLoadError != null) {
                 WebLoadErrorCard(
@@ -1167,29 +1363,87 @@ fun WebViewScreen(
                 )
             }
 
+            // V54：切电脑版前的登录态选择
+            if (pendingDesktopSwitch) {
+                AlertDialog(
+                    onDismissRequest = { pendingDesktopSwitch = false },
+                    title = { Text("切换到电脑版") },
+                    text = {
+                        Text(
+                            "教务系统会按登录时的会话区分电脑版和手机版。直接切换后如果仍是手机版页面，" +
+                                "清除登录状态再重新登录一次一般就能拿到完整电脑版；清除后需要重新输入账号密码。"
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            pendingDesktopSwitch = false
+                            clearGatewaySessionCookies()
+                            SyncSession.log("用户选择清除登录状态后切换电脑版")
+                            isDesktopMode = true
+                            currentUrl = SYNC_GATEWAY_URL
+                            ToastManager.show(toastSwitchedToDesktop)
+                        }) { Text("清除并切换") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            pendingDesktopSwitch = false
+                            val realUrl = webViewController.currentUrl
+                            if (realUrl.isNotBlank() && realUrl != "about:blank") {
+                                currentUrl = realUrl
+                            }
+                            isDesktopMode = true
+                            ToastManager.show(toastSwitchedToDesktop)
+                        }) { Text("直接切换") }
+                    }
+                )
+            }
+
             WebDialogHost(uiEvents = uiEventsFlow)
         }
     }
 
         // V43：导入阶段整屏遮住 WebView，只显示等待页（登录时这里为 false，网页照常露出）
-        if (showSyncWaiting) {
+        // V56：收起到后台时不再画等待页（此时整个 WebView 只有 1dp，画了也看不见，还费性能）
+        if (showSyncWaiting && !backgroundCollapsed) {
             SyncWaitingScreen(onRequestExit = { showSyncExitConfirm = true })
         }
 
         if (showSyncExitConfirm) {
+            // 登录这一步必须看着网页操作，只有进入真正导入阶段才允许转到后台
+            val canBackground = syncMode &&
+                !SyncSession.needsManualLogin &&
+                SyncSession.stage != SyncStage.LOGIN &&
+                SyncSession.stage != SyncStage.PREPARING
             AlertDialog(
                 onDismissRequest = { showSyncExitConfirm = false },
                 title = { Text("同步进行中") },
-                text = { Text("退出会中断本次同步，已导入的数据会保留。") },
+                text = {
+                    Text(
+                        if (syncMode) {
+                            "放到后台后导入会继续跑，跑完自动写入本地数据；" +
+                                "底部进度条点一下就能回到这里看进度。"
+                        } else {
+                            "退出会中断本次同步，已导入的数据会保留。"
+                        }
+                    )
+                },
                 confirmButton = {
-                    TextButton(onClick = { showSyncExitConfirm = false }) { Text("继续同步") }
+                    TextButton(onClick = {
+                        showSyncExitConfirm = false
+                        if (syncMode) {
+                            // 挂到后台继续，不等它跑完
+                            com.xingheyuzhuan.shiguangschedule.ui.sync.BackgroundSync.collapse()
+                        }
+                    }) { Text(if (canBackground) "转到后台" else "继续看进度") }
                 },
                 dismissButton = {
                     TextButton(onClick = {
                         showSyncExitConfirm = false
-                        SyncSession.resetRun()
-                        onBack()
-                    }) { Text("退出") }
+                        if (!syncMode) {
+                            SyncSession.resetRun()
+                            onBack()
+                        }
+                    }) { Text(if (syncMode) "关闭提示" else "退出") }
                 }
             )
         }
@@ -1199,6 +1453,17 @@ fun WebViewScreen(
 /** 空教室查询页（与 GDOU 页一致） */
 private const val EMPTY_ROOM_SYNC_URL =
     "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/cdjy/cdjy_cxKxcdlb.html?gnmkdm=N2155"
+
+/**
+ * V53：平均学分绩点排名查询页。
+ *
+ * V53 实测确认的真实地址（用户从浏览器地址栏截取）：
+ *   cjpmtj/cjpmtj_cxPjxfjdpmcxIndex.html?gnmkdm=N309106&layout=default
+ * 该页在门户里是以 iframe 形式嵌的，所以「查看源代码」只能看到外层框架页，
+ * 内页 HTML 取不到 —— 直接按这个 URL 打开内页即可，脚本在页内点「查询」取表。
+ */
+private const val RANK_QUERY_URL =
+    "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/cjpmtj/cjpmtj_cxPjxfjdpmcxIndex.html?gnmkdm=N309106&layout=default"
 
 /**
  * V40 填写脚本：只在需要时写入账号密码，并把「登录」按钮的中心坐标（物理像素）回传。
@@ -1474,71 +1739,6 @@ private val AUTO_LOGIN_BTN_RECT_SCRIPT = """
       } catch(e){ return 'R|none'; }
     })();
 """.trimIndent()
-
-/** 同步读条：浮在网页顶部，展示阶段进度；自动登录失败时给出手动继续入口 */
-@Composable
-private fun SyncProgressBanner(
-    modifier: Modifier = Modifier,
-    onContinueManually: () -> Unit
-) {
-    val cs = MaterialTheme.colorScheme
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerHigh),
-        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = cs.primary
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "导入中，正在导入…",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        SyncSession.stepText.ifBlank { "请保持应用在前台" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
-                }
-                Text(
-                    "${(SyncSession.progress.coerceIn(0f, 1f) * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { SyncSession.progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
-                color = cs.primary,
-                trackColor = cs.primary.copy(alpha = 0.15f)
-            )
-            if (SyncSession.needsManualLogin) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "自动流程未完成：请在下方网页确认已进入「教学管理信息服务平台」；如有验证码或提示页先手动处理，再点「重试读取」。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.error,
-                    lineHeight = 18.sp
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onContinueManually) { Text("重试读取") }
-                }
-            }
-        }
-    }
-}
 
 /**
  * V46：主框架加载失败的恢复卡片。

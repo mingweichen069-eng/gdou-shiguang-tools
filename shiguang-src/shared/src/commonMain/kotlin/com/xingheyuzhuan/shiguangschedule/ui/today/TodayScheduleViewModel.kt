@@ -307,6 +307,41 @@ data class RankInfo(
     val hidden: Boolean = false
 )
 
+/**
+ * V53：教务「平均学分绩点排名查询」的结果（原样缓存，不做二次计算）。
+ *
+ * 这张表是官方口径，App 不再自己算 GPA —— 之前几版反复对不上的根源就是
+ * 自算公式和教务评优口径永远差一点。这里只做搬运与展示。
+ */
+@Serializable
+data class RankBoardData(
+    /** 抓取时间 yyyy-MM-dd HH:mm */
+    val savedAt: String = "",
+    /** 统计范围：班级 / 年级专业 */
+    val scope: String = "班级",
+    /** 学期范围原文，如「全部」或「2025-2026-1」 */
+    val termRange: String = "全部",
+    /** 课程范围原文，如「主修」 */
+    val courseScope: String = "主修",
+    /** 统计方式：正考 / 最大值 / 首次通过 */
+    val statMode: String = "最大值",
+    /** 结果行（教务只返回本人一条） */
+    val rows: List<RankRowData> = emptyList()
+)
+
+/** 排名表的一行（列与教务页面一致：学号 / 姓名 / 平均学分绩点 / 名次 / 学院 / 年级） */
+@Serializable
+data class RankRowData(
+    val studentId: String = "",
+    val name: String = "",
+    val gpa: String = "",
+    val rank: String = "",
+    val college: String = "",
+    val grade: String = "",
+    val major: String = "",
+    val className: String = ""
+)
+
 /** 学期可选项（成绩 / 考试页换学期查询） */
 @Serializable
 data class TermOption(
@@ -368,6 +403,14 @@ data class AcademicReportData(
     val profile: StudentProfile? = null,
     /** 排名信息 */
     val rank: RankInfo? = null,
+    /** V53：教务官方的平均学分绩点排名表（「排名」页展示，原样搬运不做重算） */
+    val rankBoard: RankBoardData? = null,
+    /** V53：导入时按「统计范围 × 统计方式」抓的全部组合，成绩页筛选只读这里 */
+    val rankBoards: List<RankBoardData> = emptyList(),
+    /** 教务「起始/终止学年学期」下拉里的全部选项（导入时抓回，筛选弹窗直接照搬） */
+    val rankTermChoices: List<String> = emptyList(),
+    /** V53：上一次排名同步失败时留下的诊断文本（成绩页排名卡可复制，用于定位页面结构） */
+    val rankDebugText: String? = null,
     /** 学期清单（驱动换学期下拉） */
     val terms: List<TermOption> = emptyList(),
     /** 当前选中学期标识 xn|xqm；空表示最新学期 */

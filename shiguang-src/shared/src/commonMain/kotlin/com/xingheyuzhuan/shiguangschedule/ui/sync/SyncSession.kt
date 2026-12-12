@@ -13,6 +13,9 @@ enum class SyncModule(val key: String, val title: String, val subtitle: String) 
     /** 考试日程与成绩（同一次教务页面抓取，合并为一个卡片） */
     EXAM_GRADE("exam_grade", "考试日程与成绩", "考试日期、考场、成绩与学分"),
 
+    /** 平均学分绩点排名（教务「平均学分绩点排名查询」页，含官方绩点与名次） */
+    RANK("rank", "平均学分绩点排名", "官方平均学分绩点、名次与学院年级"),
+
     /** 课程表（课程、上课时间、教室、作息、学期配置） */
     COURSE("course", "课程表", "课程、上课时间与教室"),
 
@@ -28,10 +31,11 @@ enum class SyncModule(val key: String, val title: String, val subtitle: String) 
 
 /** 同步阶段（驱动进度条与步骤文案） */
 enum class SyncStage {
-    IDLE, PREPARING, LOGIN, ACADEMIC, EMPTY_ROOM, DONE, FAILED;
+    IDLE, PREPARING, LOGIN, ACADEMIC, RANK, EMPTY_ROOM, DONE, FAILED;
 
     val isRunning: Boolean
-        get() = this == PREPARING || this == LOGIN || this == ACADEMIC || this == EMPTY_ROOM
+        get() = this == PREPARING || this == LOGIN || this == ACADEMIC ||
+            this == RANK || this == EMPTY_ROOM
 }
 
 /** 单个模块的最近一次同步结果 */
@@ -62,13 +66,54 @@ object SyncSession {
     /** 上次授权时间文本，如「12月8日 18:20」 */
     var lastAuthText by mutableStateOf("")
 
-    /** 当前选中的同步模块 */
+    /**
+     * 当前选中的同步模块。
+     * V56：默认只选「考试日程与成绩 + 课程表」这两项快任务；
+     * 排名和空教室要一两分钟，用户手动勾选时先提示一次。
+     */
     var selected by mutableStateOf(
-        setOf(SyncModule.EXAM_GRADE, SyncModule.COURSE, SyncModule.EMPTY_ROOM)
+        setOf(
+            SyncModule.EXAM_GRADE,
+            SyncModule.COURSE
+        )
     )
+
+    /** 「排名 / 空教室导入较慢，是否继续选中」这类提示只弹一次 */
+    var slowModuleHintShown by mutableStateOf(false)
 
     /** 本次是否跳过空教室（用户在选择弹窗里选择跳过） */
     var skipEmptyRoom by mutableStateOf(false)
+
+    /**
+     * V53：成绩页「筛选 → 查询排名」发起的只查排名小任务。
+     *
+     * 走的是同步中心同一条流水线（复用登录态 / 读条 / 自动保存），
+     * 但只勾 RANK 一项，跑完把用户原本的同步选择还原，
+     * 不会因为点了一次筛选就把同步中心的选择改成只剩排名。
+     */
+    var rankOnlyRun by mutableStateOf(false)
+        private set
+
+    private var selectionBackup: Set<SyncModule>? = null
+
+    fun beginRankOnlyRun() {
+        if (selectionBackup == null) selectionBackup = selected
+        rankOnlyRun = true
+        selected = setOf(SyncModule.RANK)
+        beginRun(false)
+    }
+
+    /** 中途退出（返回键 / 关闭网页）也要把同步中心的选择还原，不能把用户的选择改掉 */
+    fun endRankOnlyRunIfNeeded() {
+        restoreRankOnlySelection()
+    }
+
+    private fun restoreRankOnlySelection() {
+        if (!rankOnlyRun) return
+        rankOnlyRun = false
+        selectionBackup?.let { selected = it }
+        selectionBackup = null
+    }
 
     /** 本次空教室导入的中心日期（yyyy-MM-dd） */
     var runDate by mutableStateOf("")
@@ -220,6 +265,7 @@ object SyncSession {
         lastSummary = if (results.isEmpty()) "同步失败" else "部分成功"
         needsManualLogin = false
         loginPageVisible = false
+        restoreRankOnlySelection()
     }
 
     /** 结算本次同步（成功或部分成功） */
@@ -239,6 +285,7 @@ object SyncSession {
         loginPageVisible = false
         authorized = true
         if (lastAuthText.isBlank()) lastAuthText = shortTimeText()
+        restoreRankOnlySelection()
     }
 
     /** 重置运行态（保留授权与历史） */

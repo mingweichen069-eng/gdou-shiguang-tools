@@ -4,8 +4,13 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import com.xingheyuzhuan.shiguangschedule.ui.components.ToastManager
+import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncSession
 import androidx.compose.foundation.border
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,8 +77,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import org.jetbrains.compose.resources.vectorResource
 import shiguangschedule.shared.generated.resources.Res
+import shiguangschedule.shared.generated.resources.filter_list_24px
 import shiguangschedule.shared.generated.resources.refresh_24px
 import shiguangschedule.shared.generated.resources.sync_alt_24px
 import shiguangschedule.shared.generated.resources.arrow_drop_down_24px
@@ -126,6 +134,16 @@ fun TodayScheduleScreen(
     val emptyRoomTodayExists = emptyRoomReport?.let { r ->
         r.days.any { it.date == todayText } || r.date == todayText
     } == true
+
+    // V57：把成绩里真实存在的学期交给排名脚本，避免抓到教务下拉里那些未来的空学期
+    LaunchedEffect(report?.grades?.list) {
+        RankFilterStore.importTerms = report?.grades?.list.orEmpty()
+            .map { rankTermCode(it.term) }
+            .filter { it.isNotBlank() && it != "全部" }
+            .distinct()
+            .sortedDescending()
+            .take(8)
+    }
 
     // V31：所有导入入口统一收敛到「数据同步中心」，页面内不再散落导入按钮。
     val openFullImport = {
@@ -199,6 +217,8 @@ fun TodayScheduleScreen(
                 onOpenImport = openFullImport,
                 emptyRoomReport = emptyRoomReport,
                 onOpenEmptyRoomQuery = openEmptyRoomQuery,
+                // V55：排名筛选只读本地缓存，点「筛选」不再跳教务网页
+
                 onPageChanged = { academicTab = it }
             )
         }
@@ -215,9 +235,6 @@ private fun UpdatedAtLine(savedAt: String?) {
         color = MaterialTheme.colorScheme.outline
     )
 }
-
-/** 教务网关入口网址（企业微信内可直接打开，需统一身份认证登录） */
-private const val ACADEMIC_GATEWAY_URL = "https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/"
 
 /** 查询空闲教室页面（gnmkdm N2155，来自首页菜单 clickMenu） */
 private const val EMPTY_ROOM_QUERY_URL =
@@ -238,7 +255,8 @@ fun AcademicOverviewContent(
     onPageChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // 首页四个信息入口：成绩 / 考试 / 公选学分 / 空教室（原「课程」Tab 已废弃）
+    // 首页信息入口（V54：恢复四个 Tab）：成绩 / 考试 / 公选学分 / 空教室
+    // 排名不再单独占一个 Tab，改成成绩页顶部那张蓝卡 + 右上角「筛选」（见 RankSummaryCard）
     val tabs = listOf("成绩", "考试", "公选学分", "空教室")
     val pagerState = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
@@ -257,8 +275,8 @@ fun AcademicOverviewContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             tabs.forEachIndexed { idx, name ->
                 val selected = selectedTab == idx
@@ -281,7 +299,8 @@ fun AcademicOverviewContent(
                 ) {
                     Text(
                         text = name,
-                        fontSize = 14.sp,
+                        // V53：五个 Tab 后宽度变窄，字号收到 13sp，"公选学分" 四个字仍然放得下
+                        fontSize = 13.sp,
                         maxLines = 1,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = fg
@@ -301,8 +320,11 @@ fun AcademicOverviewContent(
             when (tabs[page]) {
                 "成绩" -> GradesTab(
                     report = report,
+                    enrollYear = enrollYear,
                     onOpenImport = onOpenImport,
-                    enrollYear = enrollYear
+                    rankBoard = report?.rankBoard,
+                    rankBoards = report?.rankBoards.orEmpty(),
+                    selfId = report?.profile?.studentId.orEmpty()
                 )
                 "考试" -> ExamsTab(report, activeTerm, onSelectTerm, onOpenImport, enrollYear)
                 "公选学分" -> PublicCreditsTab(report, enrollYear)
@@ -493,8 +515,11 @@ private fun PlanEditorDialog(
 @Composable
 private fun GradesTab(
     report: AcademicReportData?,
+    enrollYear: Int? = null,
     onOpenImport: () -> Unit = {},
-    enrollYear: Int? = null
+    rankBoard: RankBoardData? = null,
+    rankBoards: List<RankBoardData> = emptyList(),
+    selfId: String = ""
 ) {
     val allGrades = report?.grades?.list.orEmpty()
     val emptyMode = allGrades.isEmpty()
@@ -537,6 +562,50 @@ private fun GradesTab(
     }
 
     val cs = MaterialTheme.colorScheme
+
+    // 排名筛选弹窗开关 + 本地筛选条件（只读缓存，不联网）
+    var showRankFilter by remember { mutableStateOf(false) }
+    var rankFilter by remember { mutableStateOf(RankFilterStore.current) }
+    // 导入时按「统计范围 × 统计方式」抓了多份，这里按条件挑一份显示
+    val boards = remember(rankBoards, rankBoard) {
+        if (rankBoards.isNotEmpty()) rankBoards else listOfNotNull(rankBoard)
+    }
+    val shownBoard = remember(boards, rankFilter) { pickRankBoard(boards, rankFilter) }
+    // 学期下拉：缓存里出现过的学期（导入时按「全部 + 每个单学期」各抓了一份）
+    // 学年只保留「入学年 ~ 入学年+3」四届。
+    // 学号从 selfId 取，取不到就用排名缓存里的行（卡片上的学号就来自那里）。
+    val enrollYear = remember(selfId, boards) {
+        val ids = buildList {
+            add(selfId)
+            boards.forEach { b -> b.rows.forEach { add(it.studentId) } }
+        }
+        ids.map { it.trim() }
+            .firstOrNull { it.length >= 8 && it.take(4).toIntOrNull() in 2000..2100 }
+            ?.take(4)
+            ?.toIntOrNull()
+            ?: (Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).year - 2)
+    }
+    val rankTermOptions = remember(boards, allGrades, report?.rankTermChoices, enrollYear) {
+        buildList {
+            add("全部")
+            // 下拉只放「单个学期」（2024-2025-1 这种），区间由用户选起止自己拼；
+            // 再按入学年过滤，避免出现十几年前或毕业后的学年
+            (boards.flatMap { b -> b.termRange.split("~") } +
+                report?.rankTermChoices.orEmpty() +
+                allGrades.map { rankTermCode(it.term) })
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != "全部" && !it.contains("~") }
+                .filter { term ->
+                    val y = term.take(4).toIntOrNull() ?: return@filter false
+                    y in enrollYear..(enrollYear + 3)
+                }
+                .distinct()
+                .sortedDescending()
+                .take(8)
+                .forEach { add(it) }
+        }
+    }
+
     LazyColumn(
         state = rememberLazyListState(),
         modifier = Modifier.fillMaxSize(),
@@ -562,6 +631,16 @@ private fun GradesTab(
                     )
                 }
             }
+        }
+
+        // ---------- 平均学分绩点排名卡（教务官方数据 · 右上角常驻筛选） ----------
+        item(key = "rank_card") {
+            RankSummaryCard(
+                board = shownBoard,
+                selfId = selfId,
+                debugText = report?.rankDebugText,
+                onFilterClick = { showRankFilter = true }
+            )
         }
 
         // ---------- 选择学期（第一 / 第二 / 短学期，按该年级实际有数据的显示） ----------
@@ -590,12 +669,9 @@ private fun GradesTab(
                 )
             }
         } else {
-            // ---------- 学期成绩概览卡 ----------
-            item(key = "overview") {
-                GradeOverviewCard(term = term)
-            }
-
             // ---------- 课程成绩标题 + 排序切换 ----------
+            // V53：按反馈去掉「学期成绩概览」卡（获得学分 / 平均成绩 / 平均绩点）。
+            // 官方绩点与名次统一在「排名」页展示，避免本地自算口径和教务打架。
             item(key = "course_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -648,11 +724,593 @@ private fun GradesTab(
             }
         }
     }
+
+    if (showRankFilter) {
+        RankFilterDialog(
+            initial = rankFilter,
+            available = boards,
+            termOptions = rankTermOptions,
+            onDismiss = { showRankFilter = false },
+            onConfirm = { filter ->
+                showRankFilter = false
+                // 只切本地缓存，不联网、不跳转
+                rankFilter = filter
+                RankFilterStore.current = filter
+            }
+        )
+    }
+}
+
+// ==================== V54：成绩页顶部「平均学分绩点排名」卡 + 筛选弹窗 ====================
+
+/**
+ * 成绩页顶部的排名卡。
+ *
+ * 数据只读 `rankBoard`（教务排名页原样搬回来的表），App 不做二次计算 ——
+ * 这版开始 GPA 的唯一来源就是教务，官方给 2.43 就显示 2.43。
+ * 没有缓存就明确写「无数据」，不再像旧版那样本地估一个数字出来。
+ * 右上角常驻「筛选」，点开是教务那套条件（统计范围 / 学年学期 / 课程范围 / 统计方式）。
+ */
+@Composable
+private fun RankSummaryCard(
+    board: RankBoardData?,
+    selfId: String,
+    debugText: String? = null,
+    onFilterClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    // 排名同步失败时教务页面留下的诊断文本，空态下给一个小入口查看 / 复制
+    var showDebug by remember { mutableStateOf(false) }
+    val rows = board?.rows.orEmpty()
+    // 只认「绩点是数字」的行：早期缓存误把表头当数据行存了进来
+    // （平均学分绩点 / 名次 / 学号 …），这里直接过滤掉，旧缓存也不会再显示占位文字。
+    val validRows = rows.filter { it.gpa.trim().toDoubleOrNull() != null }
+    // 优先找本人那一行（缓存里整班都在，第一行不一定是自己）；
+    // 有学号但整张表里找不到自己时宁可显示「无数据」，也不拿别人的绩点冒充。
+    val me = if (selfId.isNotBlank()) {
+        validRows.firstOrNull { it.studentId.trim() == selfId.trim() }
+    } else {
+        validRows.firstOrNull()
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.primary)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 15.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    text = "平均学分绩点排名",
+                    fontSize = 12.sp,
+                    color = cs.onPrimary.copy(alpha = 0.75f),
+                    modifier = Modifier.weight(1f)
+                )
+                // 常驻筛选按钮
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cs.onPrimary.copy(alpha = 0.16f))
+                        .clickable { onFilterClick() }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Icon(
+                        imageVector = vectorResource(Res.drawable.filter_list_24px),
+                        contentDescription = "筛选",
+                        modifier = Modifier.size(14.dp),
+                        tint = cs.onPrimary
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text("筛选", fontSize = 11.sp, color = cs.onPrimary)
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            if (me == null || me.gpa.isBlank()) {
+                // ---------- 空态 ----------
+                Text(
+                    text = "无数据",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onPrimary
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "点右上角「筛选」按条件查询本地缓存的绩点与名次；" +
+                        "还没有缓存时，到「数据同步中心」勾选平均学分绩点排名更新一次。",
+                    fontSize = 11.sp,
+                    color = cs.onPrimary.copy(alpha = 0.75f),
+                    lineHeight = 16.sp
+                )
+                if (!debugText.isNullOrBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "诊断",
+                        fontSize = 11.sp,
+                        color = cs.onPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(cs.onPrimary.copy(alpha = 0.18f))
+                            .clickable { showDebug = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            } else {
+                // ---------- 有数据 ----------
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = me.gpa,
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = cs.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    val mode = board?.statMode.orEmpty()
+                    if (mode.isNotBlank()) {
+                        Text(
+                            text = "${mode}统计",
+                            fontSize = 10.sp,
+                            color = cs.onPrimary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cs.onPrimary.copy(alpha = 0.18f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                // 名次和统计范围合并成一行：「年级 182 名 / 班级 12 名」，跟上面的绩点一样加粗
+                run {
+                    // 名次必须是数字；4 位且以 20 开头的是年级（2024）误填，按「—」处理
+                    val rankText = me.rank.trim().takeIf {
+                        it.toIntOrNull() != null && !(it.length == 4 && it.startsWith("20"))
+                    } ?: "—"
+                    val scopeText = board?.scope.orEmpty()
+                    val prefix = if (scopeText.contains("班级")) "班级" else "年级"
+                    Text(
+                        text = if (rankText == "—") "名次 —" else "${prefix}${rankText}名",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = cs.onPrimary
+                    )
+                }
+
+                // 教务页面上实际生效的条件（学年学期按 2029-2030-1 写法显示），
+                // 用来核对筛选是不是真的带进去了，而不是被页面默默回落成「全部」
+                val cond = listOf(
+                    board?.scope.orEmpty(),
+                    board?.termRange.orEmpty(),
+                    board?.courseScope.orEmpty(),
+                    board?.statMode.orEmpty()
+                ).filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                if (cond.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = cond,
+                        fontSize = 10.sp,
+                        color = cs.onPrimary.copy(alpha = 0.72f)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp)
+                        .height(1.dp)
+                        .background(cs.onPrimary.copy(alpha = 0.16f))
+                )
+
+                val who = run {
+                    val firstLine = listOf(me.name, me.major, me.className)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                    if (firstLine.isNotBlank()) {
+                        firstLine
+                    } else {
+                        listOf(me.name, me.grade, me.college)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                    }
+                }
+                if (who.isNotBlank()) {
+                    Text(who, fontSize = 11.sp, color = cs.onPrimary.copy(alpha = 0.85f))
+                }
+                Text(
+                    text = "学号 ${me.studentId}",
+                    fontSize = 11.sp,
+                    color = cs.onPrimary.copy(alpha = 0.72f)
+                )
+                val savedAt = board?.savedAt.orEmpty()
+                if (savedAt.isNotBlank()) {
+                    Text(
+                        text = "数据更新于 $savedAt",
+                        fontSize = 10.sp,
+                        color = cs.onPrimary.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    // 诊断浮层：长按文字可全选复制（内容含学号，仅本地展示，不上传）
+    if (showDebug && !debugText.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showDebug = false },
+            title = { Text("排名查询诊断") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        "长按下面的文字 → 全选 → 复制，发给开发者即可定位。",
+                        fontSize = 11.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SelectionContainer {
+                        Text(text = debugText, fontSize = 10.sp, lineHeight = 15.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDebug = false }) { Text("关闭") }
+            }
+        )
+    }
+}
+
+/**
+ * 筛选弹窗：条件项照教务排名页（p3）来，容器照同步中心的选择框（p2）来。
+ *
+ * 条件不会在本地过滤 —— 点「查询排名」后会带着这些值打开教务页，
+ * 由脚本把页面调成同样条件再查一次，所以结果跟教务网页完全一致。
+ */
+/**
+ * 按筛选条件挑一份本地缓存。
+ *
+ * 导入时按「统计范围 × 统计方式」抓了多份，这里纯查找：
+ * 先精确命中（范围 + 统计方式），再退化到只对范围，最后取第一份。
+ * 找不到就返回 null —— 卡片会显示「无数据」，绝不再联网。
+ */
+/** 学期区间的归一 key：起止排序、任一端是「全部」就视为全部学年 */
+private fun rankTermKey(filter: RankFilter): String {
+    if (filter.startTerm == "全部" || filter.endTerm == "全部") return "全部"
+    val a = filter.startTerm.trim()
+    val b = filter.endTerm.trim()
+    val sorted = listOf(a, b).sorted()
+    return if (sorted[0] == sorted[1]) sorted[0] else "${sorted[0]} ~ ${sorted[1]}"
+}
+
+/** 从「2024-2025-1」里取学年起始年，用于同一年内的宽松匹配 */
+private fun rankYearOf(term: String): String =
+    Regex("(20\\d{2})").find(term)?.groupValues?.get(1).orEmpty()
+
+private fun pickRankBoard(boards: List<RankBoardData>, filter: RankFilter): RankBoardData? {
+    if (boards.isEmpty()) return null
+    val termKey = rankTermKey(filter)
+    val courseKey = RankFilter.MAIN_COURSE
+
+    // 1) 四维全中
+    boards.firstOrNull {
+        it.scope.trim() == filter.scope.trim() && it.statMode.trim() == filter.statMode.trim() &&
+            it.termRange.trim() == termKey && it.courseScope.trim() == courseKey
+    }?.let { return it }
+    // 2) 学期 + 范围 + 方式（课程范围可能有差异）
+    // 兜底只到这一层为止：再往下就会出现「选了 A 区间却显示 B 区间数字」的情况，
+    // 宁可显示「无数据」，也不给一个口径不对的分数。
+    boards.firstOrNull {
+        it.scope.trim() == filter.scope.trim() && it.statMode.trim() == filter.statMode.trim() &&
+            it.termRange.trim() == termKey
+    }?.let { return it }
+    return null
+}
+
+/** 严格匹配：四个维度全对上才算「有缓存」（弹窗里判断能不能应用） */
+private fun findExactRankBoard(boards: List<RankBoardData>, filter: RankFilter): RankBoardData? {
+    val termKey = rankTermKey(filter)
+    val courseKey = RankFilter.MAIN_COURSE
+    return boards.firstOrNull {
+        it.scope.trim() == filter.scope.trim() && it.statMode.trim() == filter.statMode.trim() &&
+            it.termRange.trim() == termKey && it.courseScope.trim() == courseKey
+    }
+}
+
+/**
+ * 排名筛选弹窗（V56）。
+ *
+ * 纯本地筛选：点「查询」只是从导入时抓好的缓存里换一份数据，不打开教务网页、不触发同步，
+ * 跟空教室页的筛选行为一致 —— 选完立刻就能看到结果。
+ * 课程范围固定「只含主修」（教务这个排名页本身不含第二专业成绩），所以弹窗里不再有这一项。
+ */
+@Composable
+private fun RankFilterDialog(
+    initial: RankFilter,
+    available: List<RankBoardData>,
+    termOptions: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (RankFilter) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var scope by remember { mutableStateOf(initial.scope) }
+    var startTerm by remember { mutableStateOf(initial.startTerm) }
+    var endTerm by remember { mutableStateOf(initial.endTerm) }
+    var statMode by remember { mutableStateOf(initial.statMode) }
+
+    val filter = RankFilter(
+        scope = scope,
+        startTerm = startTerm,
+        endTerm = endTerm,
+        // 教务这个页面只统计主修，课程范围不再是可选项
+        courseScopes = setOf(RankFilter.MAIN_COURSE),
+        statMode = statMode
+    )
+    val exact = remember(available, filter) { findExactRankBoard(available, filter) }
+    // 缺哪一维就说哪一维，别让用户猜「没缓存」是什么意思
+    val missReason = remember(available, filter) {
+        if (exact != null) {
+            ""
+        } else {
+            val termKey = rankTermKey(filter)
+            val sameScope = available.filter { it.scope.trim() == filter.scope.trim() }
+            when {
+                available.isEmpty() ->
+                    "本地还一份排名缓存都没有：到「数据同步中心」同步一次排名。"
+                sameScope.isEmpty() ->
+                    "「${filter.scope}」这个统计范围没抓到过，重新同步一次排名即可。"
+                sameScope.none { it.statMode.trim() == filter.statMode.trim() } ->
+                    "「${filter.statMode}」这种统计方式没抓到过，重新同步一次排名即可。"
+                else ->
+                    "「$termKey」这个学年区间没抓到：同步一次排名会把任意起止的组合都补齐。"
+            }
+        }
+    }
+
+    val cachedScopes = remember(available) { available.map { it.scope.trim() }.toSet() }
+    val cachedModes = remember(available) { available.map { it.statMode.trim() }.toSet() }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = cs.surface,
+            tonalElevation = 3.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "查询条件",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurface
+                        )
+                        Text(
+                            "本页面不包含第二专业成绩（只含主修）",
+                            fontSize = 11.sp,
+                            color = cs.outline
+                        )
+                    }
+                    Text(
+                        text = "取消",
+                        fontSize = 13.sp,
+                        color = cs.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onDismiss() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // ---------- 统计范围 ----------
+                RankFilterSection(title = "统计范围") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RankFilter.SCOPE_OPTIONS.forEach { option ->
+                            RankSegmentItem(
+                                text = if (cachedScopes.contains(option)) option else "$option（未缓存）",
+                                selected = scope == option,
+                                modifier = Modifier.weight(1f),
+                                onClick = { scope = option }
+                            )
+                        }
+                    }
+                }
+
+                // ---------- 起始 / 终止学年学期 ----------
+                RankFilterSection(title = "学年学期") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("起始学年学期", fontSize = 10.sp, color = cs.outline)
+                            Spacer(Modifier.height(3.dp))
+                            TermPickerBox(
+                                value = startTerm,
+                                options = termOptions,
+                                onSelect = { picked -> startTerm = picked }
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("终止学年学期", fontSize = 10.sp, color = cs.outline)
+                            Spacer(Modifier.height(3.dp))
+                            TermPickerBox(
+                                value = endTerm,
+                                options = termOptions,
+                                onSelect = { picked -> endTerm = picked }
+                            )
+                        }
+                    }
+                }
+
+                // 课程范围固定「只含主修」，不再提供选项（教务这个页面本身不含第二专业成绩）
+
+                // ---------- 成绩统计方式 ----------
+                RankFilterSection(title = "成绩统计方式") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RankFilter.STAT_OPTIONS.forEach { option ->
+                            RankChipItem(
+                                text = if (cachedModes.contains(option)) option else "$option？",
+                                selected = statMode == option,
+                                modifier = Modifier.weight(1f),
+                                onClick = { statMode = option }
+                            )
+                        }
+                    }
+                }
+
+                // 统计方式下面直接就是「查询」；只在没缓存时说一行原因（不进任何卡片）
+                if (exact == null && missReason.isNotBlank()) {
+                    Text(
+                        missReason,
+                        fontSize = 11.sp,
+                        color = cs.error,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                Button(
+                    onClick = { onConfirm(filter) },
+                    enabled = exact != null,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("查询", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+/** 弹窗里的一块条件区：浅色底 + 小标题 */
+@Composable
+private fun RankFilterSection(title: String, content: @Composable () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(cs.surfaceVariant.copy(alpha = 0.45f))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+        Spacer(Modifier.height(8.dp))
+        content()
+    }
+}
+
+/** 分段选择（年级专业 / 班级） */
+@Composable
+private fun RankSegmentItem(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) cs.primary else cs.surface)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) cs.onPrimary else cs.onSurfaceVariant
+        )
+    }
+}
+
+/** 条件小胶囊（课程范围 / 统计方式） */
+@Composable
+private fun RankChipItem(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) cs.primary else cs.surface)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            maxLines = 1,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) cs.onPrimary else cs.onSurfaceVariant
+        )
+    }
+}
+
+/** 学年学期下拉框（选项来自已导入成绩里出现过的学期，外加「全部」） */
+@Composable
+private fun TermPickerBox(
+    value: String,
+    options: List<String>,
+    onSelect: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(cs.surface)
+                .border(1.dp, cs.outlineVariant, RoundedCornerShape(6.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = value,
+                fontSize = 12.sp,
+                color = cs.onSurface,
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
+            Text("▾", fontSize = 10.sp, color = cs.outline)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option, fontSize = 13.sp) },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    }
+                )
+            }
+        }
+    }
 }
 
 /** V30：无成绩时也展示同一套结构，统计全部为 0 */
-private fun emptyGradeBook(enrollYear: Int?): GradeBook {
-    val names = listOf("大一", "大二", "大三", "大四")
+private fun emptyGradeBook(enrollYear: Int?): GradeBook {    val names = listOf("大一", "大二", "大三", "大四")
     val years = names.map { year ->
         GradeBookYear(
             name = year,
@@ -726,114 +1384,6 @@ private fun GradePill(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             )
         }
-    }
-}
-
-/** 学期成绩概览卡（概念稿深绿卡 → 随主题 primary） */
-@Composable
-private fun GradeOverviewCard(term: GradeBookTerm) {
-    val cs = MaterialTheme.colorScheme
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = cs.primary, contentColor = cs.onPrimary),
-        shape = RoundedCornerShape(20.dp)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "学期成绩概览",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.onPrimary.copy(alpha = 0.82f)
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = term.year + " · " + term.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = cs.onPrimary
-                    )
-                }
-                // 绶带奖章简笔画（主题色描边）
-                MedalSketch(color = cs.onPrimary)
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-            Row {
-                OverviewStat(
-                    label = "平均成绩", value = fmtDouble(term.average, 1), unit = "分",
-                    modifier = Modifier.weight(1f), color = cs.onPrimary
-                )
-                OverviewStat(
-                    label = "学期GPA", value = fmtDouble(term.gpa, 2), unit = "",
-                    modifier = Modifier.weight(1f), color = cs.onPrimary
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Row {
-                OverviewStat(
-                    label = "获得学分", value = fmtDouble(term.credits, 1), unit = "",
-                    modifier = Modifier.weight(1f), color = cs.onPrimary
-                )
-                OverviewStat(
-                    label = "课程门数", value = term.courses.size.toString(), unit = "",
-                    modifier = Modifier.weight(1f), color = cs.onPrimary
-                )
-            }
-            // V51：口径必须写在界面上，避免用户拿第三方 App 的 2.54 / 75.4 来对齐
-            Spacer(modifier = Modifier.height(14.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(cs.onPrimary.copy(alpha = 0.16f))
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "GPA 按学分加权，剔除缺考、不及格、辅修及不计绩点课程（分子分母同步剔除）；" +
-                    "平均成绩仅统计百分制课程、按学分加权，等级制不折算混入；" +
-                    "获得学分只累加已通过课程，与全部选课学分不同。",
-                style = MaterialTheme.typography.labelSmall,
-                color = cs.onPrimary.copy(alpha = 0.72f),
-                lineHeight = 16.sp
-            )
-        }
-    }
-}
-
-/** 概览卡里的单个统计项 */
-@Composable
-private fun OverviewStat(
-    label: String, value: String, unit: String,
-    modifier: Modifier = Modifier, color: Color
-) {
-    Column(modifier = modifier) {
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = color.copy(alpha = 0.82f))
-        Spacer(modifier = Modifier.height(2.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(text = value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = color)
-            if (unit.isNotBlank()) {
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(text = unit, style = MaterialTheme.typography.labelMedium, color = color.copy(alpha = 0.82f))
-            }
-        }
-    }
-}
-
-/** 绶带奖章简笔画：手绘线稿，跟随主题前景色 */
-@Composable
-private fun MedalSketch(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(34.dp)) {
-        val stroke = Stroke(width = 2.dp.toPx())
-        val cx = size.width / 2f
-        val cy = size.height * 0.46f
-        val r = size.minDimension * 0.22f
-        // 双绶带
-        drawLine(color, Offset(cx - r * 0.7f, cy + r * 0.6f), Offset(cx - r * 1.3f, size.height * 0.96f), stroke.width, stroke.cap)
-        drawLine(color, Offset(cx + r * 0.7f, cy + r * 0.6f), Offset(cx + r * 1.3f, size.height * 0.96f), stroke.width, stroke.cap)
-        // 圆章
-        drawCircle(color, radius = r, center = Offset(cx, cy), style = stroke)
-        // 星心
-        drawCircle(color, radius = r * 0.3f, center = Offset(cx, cy), style = stroke)
     }
 }
 
@@ -1855,6 +2405,26 @@ private data class GradeTermGroup(
     val sortKey: Int,
     val items: List<GradeItem>
 )
+
+/**
+ * V54：把成绩里的学期文本规范成教务「学年学期」的写法。
+ * 「2025-2026 第1学期」「2024.1」「2024-2025学年第二学期」→「2025-2026-1」这样的 code。
+ * 教务排名页下拉框的 option 文字就是 2029-2030-1 这种，弹窗里显示一致，
+ * gdou_rank.js 才能按文字精确选中，不会再默默回落到「全部」。
+ */
+private fun rankTermCode(term: String): String {
+    val (year, no) = parseGradeTerm(term)
+    if (year == 0) return ""
+    return "$year-${year + 1}-$no"
+}
+
+/** 学期 code 的排序键，用于「全部」之后按新 → 旧排列（跟教务下拉框一致） */
+private fun termSortKey(code: String): Int {
+    val parts = code.split("-")
+    val y = parts.getOrNull(0)?.toIntOrNull() ?: 0
+    val n = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    return y * 10 + n
+}
 
 /**
  * 从常见学期文本解析（学年起点, 学期序号）。

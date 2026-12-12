@@ -430,11 +430,18 @@ class WebBridgeHandler(
      * 保存学业概览报告（JSON 字符串），供今日课程界面（学业概览）展示。
      */
     fun saveAcademicReport(reportJsonString: String, callbackId: String? = null) {
+        // 只带诊断文本的片段（排名查询失败时上报）不弹「学业数据已更新」，避免误导
+        val debugOnly = runCatching {
+            val obj = json.parseToJsonElement(reportJsonString) as JsonObject
+            obj.size == 1 && obj.containsKey("rankDebugText")
+        }.getOrDefault(false)
         coroutineScope.launch(Dispatchers.Default) {
             try {
                 mergeReportObject(reportJsonString)
                 coroutineScope.launch(Dispatchers.Main) {
-                    ToastManager.show("学业数据已更新，可在「学业概览」页查看")
+                    if (!debugOnly) {
+                        ToastManager.show("学业数据已更新，可在「学业概览」页查看")
+                    }
                     if (callbackId != null) resolveJsPromise(callbackId, "true")
                 }
             } catch (e: Exception) {
