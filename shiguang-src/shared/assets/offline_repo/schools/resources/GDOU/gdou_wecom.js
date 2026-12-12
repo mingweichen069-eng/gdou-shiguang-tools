@@ -1,8 +1,13 @@
 /**
- * 广东海洋大学 · 企业微信网关同步（选课记录版）
+ * 广东海洋大学 · 导入各学期课表（选课记录版）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.6
+ * @version 1.7
+ *
+ * V50：本入口**仅**导入个人各学期课表（选课记录 → 课程 / 学分 / 公选模块 /
+ * 开学日期 / 作息）。成绩、考试、空教室等其他数据请点击首页右上角「数据中心」导入，
+ * 那条路径会注入 window.__sgSyncModules 由用户逐项勾选；没有该对象即视为
+ * 「从课表选择页进来」，此时不抓成绩与考试（courseOnlyEntry）。
  *
  * 与官方 GDOU_01（直连教务 PC 接口）互补：
  *   本适配器走学校 WebVPN 网关（wfw.gdou.edu.cn）读取「选课记录」接口，
@@ -1134,9 +1139,14 @@ async function showAcademicOverview(items, bridgeP, bridge) {
             if (!termMap.has(k)) termMap.set(k, { xn: c.xn, xqm: c.xq, label: c.term });
         }
         const terms = [...termMap.values()];
-        // 三合一：一次导入同时抓考试 + 成绩（失败不阻断课表导入）
+        // V50：本入口（课表选择页里的「导入各学期课表」）只负责个人各学期课表。
+        // 成绩 / 考试 / 空教室等数据请走首页右上角「数据中心」（那里会注入
+        // window.__sgSyncModules，由用户逐项勾选）。没有这个对象 = 从课表选择页进来。
+        const courseOnlyEntry = !window.__sgSyncModules;
+
+        // 三合一：数据中心勾了「考试日程与成绩」时，顺带抓考试 + 成绩（失败不阻断课表导入）
         let exams = [], grades = [], geTerm = null;
-        try {
+        if (!courseOnlyEntry) try {
             bridge.showToast("课表已就绪，正在同步考试与成绩…");
             const ge = await collectGradeExam();
             exams = ge.exams || [];
@@ -1170,8 +1180,10 @@ async function showAcademicOverview(items, bridgeP, bridge) {
         if (grades.length) report.grades = { list: grades.map(g => Object.assign({ term: g.term || (geTerm && geTerm.label) || "" }, g)) };
 
         // 注意：saveAcademicReport 只在 Promise 桥上；按顶层 key 合并，不覆盖排名。
-        const wantExamGrade = !window.__sgSyncModules || window.__sgSyncModules.examGrade !== false;
-        if (wantExamGrade && bridgeP && typeof bridgeP.saveAcademicReport === "function") {
+        // V50：只要本次写了任一顶层 key 就要保存——课表选择页那条路没有 examGrade，
+        // 若沿用旧条件，课程学分 / 公选学分这些「课表侧」字段会一起丢掉。
+        const wantExamGrade = !!window.__sgSyncModules && window.__sgSyncModules.examGrade !== false;
+        if ((wantCourse || wantExamGrade) && bridgeP && typeof bridgeP.saveAcademicReport === "function") {
             await bridgeP.saveAcademicReport(JSON.stringify(report));
         }
         const parts = [`${courses.length} 门课`];

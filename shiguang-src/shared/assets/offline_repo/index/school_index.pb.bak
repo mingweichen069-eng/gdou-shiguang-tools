@@ -1,11 +1,0 @@
-TIME_20261006090402_276�
-GDOU广东海洋大学G"GDOU*�
-GDOU_01广东海洋大学教务"gdou.js*https://jw.gdou.edu.cn/2:广东海洋大学教务适配，如有误请提交 issues:	Mccurtain*�
-	GDOUYJ_01$广东海洋大学阳江校区教务"	gdouyj.js*https://jw.gdou.edu.cn/2u广东海洋大学阳江校区教务适配，使用阳江校区教学楼错峰作息时间，如有误请提交issues:Yihe-ng*�
-	GDOUYJ_026广东海洋大学阳江校区教务（校外免VPN）"
-gdouyj2.js*1https://jxpj.gdou.edu.cn/wx/?universitycode=105662�广东海洋大学阳江校区教务适配，使用阳江校区教学楼错峰作息时间。本通道经教学评价系统取数，校外无需VPN或校园网，部分课程可能缺失，可手动补录:Yihe-ng*�
-
-GDOU_WECOM 广海·企业微信网关同步"gdou_wecom.js*�https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkmdcxIndex.html?doType=query&gnmkdm=N255010&xnm=&xqm=&kzlx=ck&queryModel.showCount=1000&queryModel.sortName=xnmc2�经 WebVPN 网关读取选课记录接口（sksj 格式），可选学期导入；导入前展示学业概览（学分统计/毕业缺口/绩点/考试安排）。需先完成统一认证登录（支持企业微信扫码）。与官方教务适配互补。:GDou Student*�
-GDOU_OVERVIEW#学业概览·广海（免导入）"gdou_overview.js*�https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/xkcx/xkmdcx_cxXkmdcxIndex.html?doType=query&gnmkdm=N255010&xnm=&xqm=&kzlx=ck&queryModel.showCount=1000&queryModel.sortName=xnmc2�只查询不导入：展示总学分/各学期学分/公选模块明细/限选/创新类学分、毕业缺口（要求166·已获得）、加权绩点、考试安排。需先登录网关。:GDou Student*�
-GDOU_PROBE_JW 学业探测·教务（调试）"gdou_probe.js*/https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/2�调试工具：登录教务系统后，切到课表/考试/成绩/创新分所在页面点「执行导入」，会把页面原始文本与接口线索分页弹出，逐页截图反馈即可。不保存任何数据。:GDou Student*�
-GDOU_PROBE_XG 学业探测·学工（调试）"gdou_probe.js*?https://xg.gdou.edu.cn/xsfw/sys/grzxapp/*default/index.do#/grzx2�调试工具：登录学工个人中心（综合测评页）后点「执行导入」，抓取综测总分与专业排名的页面原始数据供校准。不保存任何数据。:GDou Student

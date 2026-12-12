@@ -24,6 +24,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -79,6 +80,7 @@ import com.xingheyuzhuan.shiguangschedule.ui.schedule.components.rememberSchedul
 import com.xingheyuzhuan.shiguangschedule.ui.schedule.model.MergedCourseBlock
 import com.xingheyuzhuan.shiguangschedule.ui.schedule.model.WeeklyScheduleUiState
 import com.xingheyuzhuan.shiguangschedule.ui.theme.LocalIsDarkTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
@@ -173,6 +175,18 @@ private fun WeeklyScheduleContentLoaded(
     // 最近一次全量导入时间 & 当前课表是否已有课程（决定右上角「+」还是刷新图标）
     val lastImportTime by viewModel.lastImportTime.collectAsStateWithLifecycle()
     val hasCourses by viewModel.hasCourses.collectAsStateWithLifecycle()
+
+    // V50：课表为空时不再让用户对着一片空白网格发呆，直接给整页空态 + 导入入口。
+    // hasCourses 首帧恒为 false（数据库还没读完），延迟 0.6s 再判定，避免有数据的用户闪一下空态。
+    var showEmptyCourseState by remember { mutableStateOf(false) }
+    LaunchedEffect(hasCourses) {
+        if (hasCourses) {
+            showEmptyCourseState = false
+        } else {
+            delay(600)
+            showEmptyCourseState = !hasCourses
+        }
+    }
 
     val coroutineScope = rememberCoroutineScope()
     val snackbarMsg = stringResource(Res.string.snackbar_add_course_within_semester)
@@ -359,6 +373,16 @@ private fun WeeklyScheduleContentLoaded(
                 )
             }
         ) { scaffoldInnerPadding ->
+
+            if (showEmptyCourseState) {
+                EmptyCourseTableHint(
+                    modifier = Modifier.padding(scaffoldInnerPadding),
+                    onOpenDataCenter = {
+                        onNavigate(com.xingheyuzhuan.shiguangschedule.Destination.SyncCenter)
+                    },
+                    onAddManually = { onNavigate(Destination.AddEditCourse()) }
+                )
+            } else {
 
             HorizontalPager(
                 state = pagerState,
@@ -562,6 +586,7 @@ private fun WeeklyScheduleContentLoaded(
                     modifier = Modifier.padding(bottom = systemNavigationBarInset)
                 )
             }
+            }
         }
 
         FloatingCourseBar(
@@ -613,5 +638,64 @@ private fun WeeklyScheduleContentLoaded(
                 onNavigate(Destination.AddEditCourse(courseId = courseId))
             }
         )
+    }
+}
+
+/**
+ * V50：课表空态整页。
+ *
+ * 之前没有课表时，页面上只有一片空白网格 —— 唯一能导入的入口是右上角那个
+ * 没有文字的刷新图标，学生根本不知道要点它。现在直接铺满一页说明 + 主按钮，
+ * 把「数据中心」这条路径明确写出来；同时保留「手动添加课程」，
+ * 避免原本只能靠点击空白格子添加课程的路径被挡住。
+ */
+@Composable
+private fun EmptyCourseTableHint(
+    modifier: Modifier = Modifier,
+    onOpenDataCenter: () -> Unit,
+    onAddManually: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(cs.surface),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 32.dp)
+        ) {
+            Icon(
+                imageVector = vectorResource(Res.drawable.refresh_24px),
+                contentDescription = null,
+                tint = cs.outline,
+                modifier = Modifier.size(46.dp)
+            )
+            Spacer(Modifier.size(18.dp))
+            Text(
+                text = "目前没有课表数据",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = cs.onSurface
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(
+                text = "请点击右上角数据中心导入",
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant
+            )
+            Spacer(Modifier.size(24.dp))
+            Button(
+                onClick = onOpenDataCenter,
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("打开数据中心", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.size(4.dp))
+            TextButton(onClick = onAddManually) {
+                Text("手动添加课程", color = cs.onSurfaceVariant)
+            }
+        }
     }
 }

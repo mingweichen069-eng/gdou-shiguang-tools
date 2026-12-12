@@ -1647,6 +1647,45 @@ private data class GradeBook(
     val signature: String
 )
 
+/**
+ * V50：单科绩点。
+ *
+ * 教务成绩接口（正方 cjcx / cjmdgl）只逐行返回「成绩 + 学分 + 绩点(jd)」，
+ * **没有任何已算好的平均绩点字段**（`gradeItemsFromApi` 里只取 jd/jcjd/jdmc，
+ * 接口 items 中不存在 avg/pj 类聚合字段），所以平均绩点只能自己算。
+ *
+ * 优先用教务回传的 jd；缺失（部分学期、补考/重修记录不带 jd）时按学校口径折算：
+ * 绩点 =（成绩 − 50）/ 10，最低 0、最高 5。
+ * 返回 null 表示这门课没有可用的绩点（等级制通过/免修/未出分），不参与平均。
+ */
+private fun gradePointOf(item: GradeItem): Double? {
+    if (item.gradePoint > 0.0) return item.gradePoint
+    val score = item.score.trim().toDoubleOrNull() ?: return null
+    return ((score - 50.0) / 10.0).coerceIn(0.0, 5.0)
+}
+
+/**
+ * V50：平均绩点 = Σ(单科绩点 × 学分) / Σ学分。
+ *
+ * 之前用的是各科绩点直接取算术平均（`gpas.average()`），会被"学分低但绩点高"的
+ * 课程抬高——例如 4 学分的 2.0 和 0.5 学分的 4.5，算术平均算出 3.25，
+ * 按学分加权只有 2.28。这是反馈"GPA 偏高"的根因。
+ *
+ * 分母是**总学分**（已修读的全部学分，含不及格课程），不是"通过课程的学分"；
+ * 没有绩点的记录（等级制通过、免修、还没出分）整体跳过，不当作 0 分拉低平均。
+ */
+private fun creditWeightedGpa(items: List<GradeItem>): Double {
+    var weighted = 0.0
+    var credits = 0.0
+    for (item in items) {
+        if (item.credit <= 0.0) continue
+        val gp = gradePointOf(item) ?: continue
+        weighted += gp * item.credit
+        credits += item.credit
+    }
+    return if (credits > 0.0) weighted / credits else 0.0
+}
+
 /** 等级制成绩折算为数值（仅用于排序 / 进度条，展示仍用原始文本） */
 private fun gradeLevelScore(text: String): Double = when (text.trim()) {
     "优秀" -> 95.0
@@ -1683,19 +1722,19 @@ private fun buildGradeBook(grades: List<GradeItem>): GradeBook {
                     category = item.type.ifBlank { item.module },
                     credit = item.credit,
                     score = item.score,
-                    gradePoint = item.gradePoint,
+                    gradePoint = gradePointOf(item) ?: 0.0,
                     passed = item.passed,
                     sortScore = numeric,
                     progress = (numeric / 100.0).toFloat().coerceIn(0f, 1f)
                 )
             }
             val numericScores = g.items.mapNotNull { it.score.trim().toDoubleOrNull() }
-            val gpas = g.items.map { it.gradePoint }.filter { it > 0.0 }
             GradeBookTerm(
                 name = termName,
                 year = yearName,
                 average = if (numericScores.isNotEmpty()) numericScores.average() else 0.0,
-                gpa = if (gpas.isNotEmpty()) gpas.average() else 0.0,
+                // V50：学分加权（原来直接对各科绩点取算术平均，结果偏高）
+                gpa = creditWeightedGpa(g.items),
                 credits = g.items.sumOf { it.credit },
                 courses = courses
             )
@@ -1817,9 +1856,10 @@ private fun GradeTermSection(
                         text = buildString {
                             append(group.termText)
                             append(" · ").append(group.items.size).append(" 门")
-                            val gps = group.items.map { it.gradePoint }.filter { it > 0.0 }
-                            if (gps.isNotEmpty()) {
-                                append(" · 平均绩点 ").append(fmtDouble(gps.average(), 2))
+                            // V50：与学期概览卡同一口径（学分加权），避免两处数字对不上
+                            val termGpa = creditWeightedGpa(group.items)
+                            if (termGpa > 0.0) {
+                                append(" · 平均绩点 ").append(fmtDouble(termGpa, 2))
                             }
                             // 最上面一层是本学期，只在副标题里轻量标注，不加深、不做高亮徽章
                             if (group.isCurrent) append(" · 现学期")

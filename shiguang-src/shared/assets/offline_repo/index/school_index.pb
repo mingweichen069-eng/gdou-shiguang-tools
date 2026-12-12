@@ -1,4 +1,4 @@
-TIME_20261006090402_276�
-GDOU广东海洋大学G"GDOU*�
+TIME_20261212123836_50�
+GDOU广东海洋大学G"GDOU*�
 
-GDOU_WECOM 广海·企业微信网关同步"gdou_wecom.js*/https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/2�经 WebVPN 网关读取选课记录；一次导入同时同步课表与学业概览（课程学分/公选/培养方案自动匹配）。需企业微信/统一身份认证登录。
+GDOU_WECOM导入各学期课表"gdou_wecom.js*/https://wfw.gdou.edu.cn/https://jw.gdou.edu.cn/2�本功能仅导入个人各学期课表；成绩、考试、空教室等其他数据请点击首页右上角数据中心导入。
