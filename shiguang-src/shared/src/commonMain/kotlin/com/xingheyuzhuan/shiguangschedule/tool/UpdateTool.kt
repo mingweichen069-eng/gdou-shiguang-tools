@@ -4,10 +4,17 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
+import io.ktor.client.request.head
+import io.ktor.client.request.header
+import io.ktor.http.HttpHeaders
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -74,6 +81,27 @@ class UpdateChecker(
          */
         private const val MY_GITHUB_REPO = "mingweichen069-eng/gdou-shiguang-tools"
 
+        /**
+         * V52：国内下载加速前缀（按优先级排列）。
+         *
+         * GitHub 的 release 直链会 302 到 objects.githubusercontent.com，
+         * 国内直连经常只有几十 KB/s 甚至超时，用户看到的就是"点下载后网页一直转圈"。
+         * 这里在检查更新时并发探测，谁先通就用谁；**全部不通自动回退原始 GitHub 链接**，
+         * 不让"加速"本身变成新的卡点。用户重试一次会重新探测，代理挂了也能自愈。
+         */
+        private val MY_DOWNLOAD_MIRRORS = listOf(
+            "https://ghfast.top/",
+            "https://gh-proxy.com/",
+            "https://ghproxy.net/",
+            "https://gh.llkk.cc/"
+        )
+
+        /** 单次探测上限：四个镜像并发，最坏 2.5s 出结果，不拖慢检查更新 */
+        private const val PROBE_TIMEOUT_MS = 2500L
+
+        /** 检查更新接口本身的超时（GitHub API 国内偶发挂起） */
+        private const val API_TIMEOUT_MS = 8000L
+
         /** 官方渠道弹窗里只展示这两个，不包含 MY_BUILD */
         val officialChannels: List<UpdatePlatform> =
             listOf(UpdatePlatform.GITEE, UpdatePlatform.GITHUB)
@@ -112,7 +140,10 @@ class UpdateChecker(
                 UpdatePlatform.MY_BUILD -> "https://api.github.com/repos/$MY_GITHUB_REPO/releases/latest"
             }
 
-            val response = httpClient.get(apiUrl).body<ApiReleaseResponse>()
+            // V52：接口本身也可能是"连上了但一直不回"，加超时，避免检查按钮一直转圈
+            val response = withTimeoutOrNull(API_TIMEOUT_MS) {
+                httpClient.get(apiUrl).body<ApiReleaseResponse>()
+            } ?: return@withContext UpdateStatus.Error(errorText)
 
             if (response.tagName.isBlank()) {
                 return@withContext UpdateStatus.Error(errorText)
@@ -140,10 +171,18 @@ class UpdateChecker(
                 return@withContext UpdateStatus.Error(errorText)
             }
 
+            // V52：本版本的安装包在 GitHub release 上，直链国内很慢；
+            // 先探测一个可用的加速前缀，都不可用就原样返回（回退直连）。
+            val resolvedUrl = if (isDirectDownload && platform == UpdatePlatform.MY_BUILD) {
+                accelerateGithubDownload(targetUrl)
+            } else {
+                targetUrl
+            }
+
             UpdateStatus.Found(
                 versionName = response.tagName,
                 changelog = response.body,
-                targetUrl = targetUrl,
+                targetUrl = resolvedUrl,
                 isDirectDownload = isDirectDownload
             )
 
@@ -168,6 +207,45 @@ class UpdateChecker(
         }
         return false
     }
+
+    /**
+     * 给 GitHub 下载直链套一层国内加速前缀。
+     *
+     * 四个镜像**并发**探测，各 2.5s 上限，按 [MY_DOWNLOAD_MIRRORS] 的顺序取第一个可用的；
+     * 全部失败返回原始链接——宁可慢，也不能因为代理挂了而让用户完全下不了。
+     */
+    private suspend fun accelerateGithubDownload(url: String): String {
+        if (!url.startsWith("https://github.com/") &&
+            !url.startsWith("https://raw.githubusercontent.com/")
+        ) return url
+
+        val picked = coroutineScope {
+            MY_DOWNLOAD_MIRRORS
+                .map { mirror -> async { if (probeDownload(mirror + url)) mirror else null } }
+                .awaitAll()
+                .firstOrNull { it != null }
+        }
+        return if (picked != null) picked + url else url
+    }
+
+    /**
+     * 探测一个下载地址是否真的能拿到数据。
+     *
+     * 先 HEAD；部分镜像对 HEAD 返回 403/405（但对 GET 正常），再用 Range 取 1 字节确认，
+     * 不会真把 6MB 拉下来。任何异常都当作不可用。
+     */
+    private suspend fun probeDownload(url: String): Boolean = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+        try {
+            val headCode = httpClient.head(url).status.value
+            if (headCode in 200..399) return@withTimeoutOrNull true
+            val rangeCode = httpClient.get(url) {
+                header(HttpHeaders.Range, "bytes=0-0")
+            }.status.value
+            rangeCode in 200..399
+        } catch (_: Exception) {
+            false
+        }
+    } ?: false
 
     fun launchUpdate(targetUrl: String) {
         PlatformUpdateStrategy.openUrl(targetUrl)

@@ -5,22 +5,23 @@
 
 ## 下载
 
-**[广海拾光 V51（arm64-v8a，Android 8.0+）](release/广海拾光V51-arm64-v8a.apk)** · 6,294,442 字节 · 版本 2.1.4
+**[广海拾光 V52（arm64-v8a，Android 8.0+）](release/广海拾光V52-arm64-v8a.apk)** · 6,310,826 字节 · 版本 2.1.5
 
 ```
-SHA-256  3ecc75d362c6187f7c30a0f54f72a695893bebb393e2ed17fd083bb3e22d0917
-MD5      2018069cf6038b9e19669c81525a4276
+SHA-256  461331e573835f5af32db3ed9ada86bc2542ac0cd1529c348d0264e6c3adc03a
+MD5      5809cd089ac87faab9e73b3f0adb7fa8
 ```
 
 - 从官方拾光课程表迁移：签名不同，**必须先卸载官方版**。
 - 覆盖本项目旧版本：直接升级，课表数据保留。
 - 历史版本安装包见 [Releases](../../releases) 页面。
-- 详细说明见 [release/说明.md](release/说明.md)，改动记录见 [release/广海拾光V51-更新说明.md](release/广海拾光V51-更新说明.md)。
+- 详细说明见 [release/说明.md](release/说明.md)，改动记录见 [release/广海拾光V52-更新说明.md](release/广海拾光V52-更新说明.md)。
 
 ## 这个版本做了什么
 
 | 版本 | 主要内容 |
 | --- | --- |
+| V52 | 更新下载走国内加速：四个公益镜像并发探测（2.5s 上限）取第一个可用的，全不通回退 GitHub 原链；检查更新接口加 8 秒超时；版本号 2.1.5 |
 | V51 | 成绩统计口径重做：获得学分只算已通过（35.3→32.3）、GPA 用口径 B（剔除缺考/不及格/辅修，2.54→2.39）、平均成绩改百分制学分加权（75.4→73.9）、单门绩点严格查表、概览卡标注口径；版本号 2.1.4 |
 | V50 | GPA 改正为学分加权（Σ绩点×学分 / Σ学分）；课表空态页指向数据中心；适配器更名「导入各学期课表」并只导课表；版本号 2.1.3 |
 | V49 | 同步中心：「一键同步全部数据」改名「开始同步选中数据」；同步内容改为弹窗选择；新增检查版本更新按钮；版本号 2.1.2 |
@@ -31,8 +32,8 @@ MD5      2018069cf6038b9e19669c81525a4276
 | V44 | 默认显示周末课程、动态取色默认关闭；四 Tab 改胶囊 |
 | V43 | 全屏同步等待页，遮住接口请求与页面跳转 |
 
-完整说明见 [release/广海拾光V51-更新说明.md](release/广海拾光V51-更新说明.md)，
-V46~V50 见 `release/历史更新说明/`。
+完整说明见 [release/广海拾光V52-更新说明.md](release/广海拾光V52-更新说明.md)，
+V46~V51 见 `release/历史更新说明/`。
 
 ## 仓库结构
 
@@ -49,7 +50,7 @@ release/          当前版本安装包与更新说明
 
 ## 源码与构建
 
-`shiguang-src/` 即当前 V51 源码，主要定制点：
+`shiguang-src/` 即当前 V52 源码，主要定制点：
 
 - **数据同步中心**：账号密码只在教务网页输入一次，登录态经 Cookie 保留；课程 / 成绩 / 考试 / 空教室按需勾选同步
 - **全屏同步等待页**：导入时遮住网页接口与跳转，任务清单随所选模块变化，配色跟随主题
@@ -63,7 +64,7 @@ release/          当前版本安装包与更新说明
 ```bash
 cd shiguang-src
 ./gradlew :shared:packSchoolsZip :androidApp:assembleRelease
-# 产物：androidApp/build/outputs/apk/release/shiguangschedule-v2.1.4-arm64-v8a-release.apk
+# 产物：androidApp/build/outputs/apk/release/shiguangschedule-v2.1.5-arm64-v8a-release.apk
 ```
 
 `local.properties`（SDK 路径）、`build/`、签名文件均未入库，需本地自行配置。
