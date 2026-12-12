@@ -208,6 +208,9 @@ fun AppNavigation(startDestination: Destination) {
 
                 BackgroundSyncHost(onNavigate = onNavigate)
 
+                // 应用内更新下载：进度弹窗也挂在根布局，切页不中断下载
+                com.xingheyuzhuan.shiguangschedule.ui.settings.additional.UpdateDownloadHost()
+
                 // 全屏导入时用户还能点底部导航切换页面：一切页就把导入收到后台，
                 // 否则新页面被导入页盖住，看起来像点了没反应
                 LaunchedEffect(currentDestination) {

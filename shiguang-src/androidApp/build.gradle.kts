@@ -19,8 +19,8 @@ android {
         applicationId = "com.xingheyuzhuan.shiguangschedule"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 53
-        versionName = "2.1.8"  // 未公开新版本 V53
+        versionCode = 54
+        versionName = "2.1.9"  // 未公开新版本 V54
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

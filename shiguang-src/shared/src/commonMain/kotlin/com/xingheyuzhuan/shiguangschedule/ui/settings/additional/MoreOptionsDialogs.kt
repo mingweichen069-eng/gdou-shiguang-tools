@@ -176,11 +176,24 @@ fun UpdateResultDialog(
                 }
             }
         )
-        is UpdateStatus.Latest -> Triple(
-            stringResource(Res.string.dialog_current_version_latest),
-            stringResource(Res.string.label_version_prefix, updateStatus.currentVersion),
-            null
-        )
+        is UpdateStatus.Latest -> {
+            val url = updateStatus.downloadUrl
+            // 已是最新时也允许重新下载安装包：重装、换机，或者想验证下载通道是否正常
+            val reinstallBtn: (@Composable () -> Unit)? = if (url.isNullOrBlank()) {
+                null
+            } else {
+                {
+                    Button(onClick = { onDownloadClick(url) }) {
+                        Text("重新下载安装包")
+                    }
+                }
+            }
+            Triple(
+                stringResource(Res.string.dialog_current_version_latest),
+                stringResource(Res.string.label_version_prefix, updateStatus.currentVersion),
+                reinstallBtn
+            )
+        }
         is UpdateStatus.Error -> Triple(
             stringResource(Res.string.dialog_update_check_failed),
             stringResource(Res.string.label_error_message, updateStatus.message),

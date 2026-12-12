@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="share_temp_files" path="share_temp/" />
+    <!-- 应用内更新下载的安装包，交给系统安装器读取 -->
+    <cache-path name="apk_update" path="update/" />
 </paths>

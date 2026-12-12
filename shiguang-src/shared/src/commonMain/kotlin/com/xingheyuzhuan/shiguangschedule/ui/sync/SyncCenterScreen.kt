@@ -61,8 +61,10 @@ import androidx.compose.ui.unit.sp
 import com.xingheyuzhuan.shiguangschedule.Destination
 import com.xingheyuzhuan.shiguangschedule.data.repository.AppSettingsRepository
 import com.xingheyuzhuan.shiguangschedule.tool.UpdateChecker
+import com.xingheyuzhuan.shiguangschedule.tool.UpdateDownloader
 import com.xingheyuzhuan.shiguangschedule.tool.UpdatePlatform
 import com.xingheyuzhuan.shiguangschedule.tool.UpdateStatus
+import com.xingheyuzhuan.shiguangschedule.ui.settings.additional.DownloadChannelDialog
 import com.xingheyuzhuan.shiguangschedule.ui.settings.additional.UpdateResultDialog
 import com.xingheyuzhuan.shiguangschedule.ui.today.AcademicReportData
 import com.xingheyuzhuan.shiguangschedule.ui.today.EmptyRoomReport
@@ -157,6 +159,9 @@ fun SyncCenterScreen(
     // 内置教务系统卡下方的「检查版本更新」：只查本版本仓库，不走官方渠道
     var updateStatus by remember { mutableStateOf<UpdateStatus>(UpdateStatus.Idle) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    // V57：点「下载并安装」先选下载方式，再走应用内下载（能看到速度、能换线路）
+    var showDownloadChannelDialog by remember { mutableStateOf(false) }
+    var pendingDownloadUrl by remember { mutableStateOf("") }
 
     // V47：连接状态不再读内存里的 SyncSession.authorized，而是直接读 WebView 的 Cookie 罐。
     // 每次进入本页重新探测：从网页返回、清完数据回来，判断都会跟着更新。
@@ -613,7 +618,26 @@ fun SyncCenterScreen(
             showUpdateDialog = false
             if (updateStatus !is UpdateStatus.Found) updateStatus = UpdateStatus.Idle
         },
-        onDownloadClick = { targetUrl -> updateChecker.launchUpdate(targetUrl) }
+        onDownloadClick = { targetUrl ->
+            showUpdateDialog = false
+            // 只有拿到真正的 .apk 直链才走应用内下载；官方通道回退的是 release 网页，直接开浏览器
+            val isApk = targetUrl.substringBefore('?').endsWith(".apk", ignoreCase = true)
+            if (UpdateDownloader.isSupported && isApk) {
+                pendingDownloadUrl = targetUrl
+                showDownloadChannelDialog = true
+            } else {
+                updateChecker.launchUpdate(targetUrl)
+            }
+        }
+    )
+
+    DownloadChannelDialog(
+        show = showDownloadChannelDialog,
+        onDismiss = { showDownloadChannelDialog = false },
+        onConfirm = { mode ->
+            showDownloadChannelDialog = false
+            UpdateDownloader.start(UpdateDownloader.sourcesFor(pendingDownloadUrl, mode))
+        }
     )
 }
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xingheyuzhuan.shiguangschedule.Destination
 import com.xingheyuzhuan.shiguangschedule.tool.UpdateChecker
+import com.xingheyuzhuan.shiguangschedule.tool.UpdateDownloader
 import com.xingheyuzhuan.shiguangschedule.tool.UpdatePlatform
 import com.xingheyuzhuan.shiguangschedule.tool.UpdateStatus
 import com.xingheyuzhuan.shiguangschedule.ui.settings.SettingsViewModel
@@ -99,6 +100,9 @@ fun MoreOptionsScreen(
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showChannelDialog by remember { mutableStateOf(false) }
     var showStartScreenDialog by remember { mutableStateOf(false) }
+    // V57：点「下载并安装」先选下载方式，再走应用内下载（能看到速度、能换线路）
+    var showDownloadChannelDialog by remember { mutableStateOf(false) }
+    var pendingDownloadUrl by remember { mutableStateOf("") }
 
     // 逻辑：执行更新检查
     val startUpdateCheck: (UpdatePlatform) -> Unit = { platform ->
@@ -286,7 +290,25 @@ fun MoreOptionsScreen(
             if (updateStatus !is UpdateStatus.Found) updateStatus = UpdateStatus.Idle
         },
         onDownloadClick = { targetUrl ->
-            updateChecker.launchUpdate(targetUrl)
+            showUpdateDialog = false
+            // 只有拿到真正的 .apk 直链才走应用内下载；官方通道回退的是 release 网页，直接开浏览器
+            val isApk = targetUrl.substringBefore('?').endsWith(".apk", ignoreCase = true)
+            if (UpdateDownloader.isSupported && isApk) {
+                pendingDownloadUrl = targetUrl
+                showDownloadChannelDialog = true
+            } else {
+                updateChecker.launchUpdate(targetUrl)
+            }
+        }
+    )
+
+    // 下载方式选择（国内加速 / GitHub 直连）
+    DownloadChannelDialog(
+        show = showDownloadChannelDialog,
+        onDismiss = { showDownloadChannelDialog = false },
+        onConfirm = { mode ->
+            showDownloadChannelDialog = false
+            UpdateDownloader.start(UpdateDownloader.sourcesFor(pendingDownloadUrl, mode))
         }
     )
 
