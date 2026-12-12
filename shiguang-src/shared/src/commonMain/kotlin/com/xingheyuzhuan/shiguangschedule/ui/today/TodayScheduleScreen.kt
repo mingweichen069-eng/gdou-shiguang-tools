@@ -779,6 +779,23 @@ private fun GradeOverviewCard(term: GradeBookTerm) {
                     modifier = Modifier.weight(1f), color = cs.onPrimary
                 )
             }
+            // V51：口径必须写在界面上，避免用户拿第三方 App 的 2.54 / 75.4 来对齐
+            Spacer(modifier = Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(cs.onPrimary.copy(alpha = 0.16f))
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "GPA 按学分加权，剔除缺考、不及格、辅修及不计绩点课程（分子分母同步剔除）；" +
+                    "平均成绩仅统计百分制课程、按学分加权，等级制不折算混入；" +
+                    "获得学分只累加已通过课程，与全部选课学分不同。",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onPrimary.copy(alpha = 0.72f),
+                lineHeight = 16.sp
+            )
         }
     }
 }
@@ -1647,43 +1664,118 @@ private data class GradeBook(
     val signature: String
 )
 
+// ==================== V51：成绩统计口径（三个独立集合，禁止混用） ====================
+// 教务接口只逐行返回「成绩 + 学分 + 绩点(jd)」，**没有任何算好的汇总值**
+// （gradeItemsFromApi 只取 jd/jcjd/jdmc，items 里不存在 avg/pj 聚合字段），
+// 所以获得学分 / 平均绩点 / 平均成绩全部本地派生，必须严格按集合划分：
+//   ① 全部选课集合 → 课表与成绩明细（不做任何过滤）
+//   ② 已通过集合   → 「获得学分」= Σ学分（缺考 / 不及格 / 修读中一律不算）
+//   ③ GPA 集合     → 已通过再剔除辅修 / 免修 / 无绩点课程，分子分母同步过滤
+// 之前把 ①②③ 混成一个数字，导致「获得学分」把缺考算进来、GPA 和平均分口径互不一致。
+
 /**
- * V50：单科绩点。
- *
- * 教务成绩接口（正方 cjcx / cjmdgl）只逐行返回「成绩 + 学分 + 绩点(jd)」，
- * **没有任何已算好的平均绩点字段**（`gradeItemsFromApi` 里只取 jd/jcjd/jdmc，
- * 接口 items 中不存在 avg/pj 类聚合字段），所以平均绩点只能自己算。
- *
- * 优先用教务回传的 jd；缺失（部分学期、补考/重修记录不带 jd）时按学校口径折算：
- * 绩点 =（成绩 − 50）/ 10，最低 0、最高 5。
- * 返回 null 表示这门课没有可用的绩点（等级制通过/免修/未出分），不参与平均。
+ * 等级制成绩 → 绩点。学校口径查表，**不能**把 (分数−50)/10 套到等级制上。
+ * 返回 null 表示该文本不是等级制（交给百分制分支），或本身不计绩点（免修）。
  */
-private fun gradePointOf(item: GradeItem): Double? {
-    if (item.gradePoint > 0.0) return item.gradePoint
-    val score = item.score.trim().toDoubleOrNull() ?: return null
-    return ((score - 50.0) / 10.0).coerceIn(0.0, 5.0)
+private fun levelGradePoint(text: String): Double? = when (text.trim()) {
+    "优秀", "优" -> 4.5
+    "良好", "良" -> 3.5
+    "中等", "中" -> 2.5
+    "及格", "合格", "通过", "P", "p" -> 1.5
+    "不及格", "不合格", "不通过", "F", "f" -> 0.0
+    "免修", "免听" -> null
+    else -> null
 }
 
 /**
- * V50：平均绩点 = Σ(单科绩点 × 学分) / Σ学分。
+ * V51：单科绩点。
  *
- * 之前用的是各科绩点直接取算术平均（`gpas.average()`），会被"学分低但绩点高"的
- * 课程抬高——例如 4 学分的 2.0 和 0.5 学分的 4.5，算术平均算出 3.25，
- * 按学分加权只有 2.28。这是反馈"GPA 偏高"的根因。
+ * 1. 教务回传的 jd 优先，直接用它（不重算，避免与教务对不上）；
+ * 2. 没有 jd 时，等级制严格查表（优 4.5 / 良 3.5 / 中 2.5 / 及格 1.5 / 不及格 0）；
+ * 3. 缺考 / 缓考 / 未出分没有绩点，返回 null，既不当 0 拉低平均，也不进分母；
+ * 4. 剩下才是百分制：60–99 才落在 (s−50)/10 的线性段，<60 记 0，≥100 记 5。
+ *    注意 (s−50)/10 是 60~99 区间内的巧合拟合，不能全局套用（59 分不能算 0.9）。
+ */
+private fun gradePointOf(item: GradeItem): Double? {
+    if (item.gradePoint > 0.0) return item.gradePoint.coerceIn(0.0, 5.0)
+    val raw = item.score.trim()
+    levelGradePoint(raw)?.let { return it }
+    if (raw.contains("缺考") || raw.contains("缓考") || raw.contains("免修") ||
+        raw.contains("未出") || raw.contains("待录")
+    ) return null
+    val score = raw.toDoubleOrNull() ?: return null
+    val s = score.roundToInt().toDouble()
+    return when {
+        s < 60.0 -> 0.0
+        s >= 100.0 -> 5.0
+        else -> ((s - 50.0) / 10.0).coerceIn(0.0, 5.0)
+    }
+}
+
+/** ② 已通过：教务 passed 标记为准，旧缓存没写 passed 时用「绩点 > 0」兜底 */
+private fun isPassedCourse(item: GradeItem): Boolean {
+    if (item.passed) return true
+    return (gradePointOf(item) ?: 0.0) > 0.0
+}
+
+/** ③ 不计入 GPA 的课程：辅修 / 二学位 / 免修 / 不计绩点 */
+private fun isGpaExcludedCourse(item: GradeItem): Boolean {
+    val tag = item.type + " " + item.module + " " + item.course
+    return tag.contains("辅修") || tag.contains("二学位") ||
+        tag.contains("免修") || tag.contains("不计绩点")
+}
+
+/** ③ GPA 集合：通过 + 有学分 + 非辅修 + 有绩点，分子分母都只用这一个集合 */
+private fun inGpaSet(item: GradeItem): Boolean {
+    if (item.credit <= 0.0) return false
+    if (!isPassedCourse(item)) return false
+    if (isGpaExcludedCourse(item)) return false
+    return gradePointOf(item) != null
+}
+
+/**
+ * V51：学期 GPA = Σ(单科绩点 × 学分) ÷ Σ参与 GPA 的学分（口径 B）
  *
- * 分母是**总学分**（已修读的全部学分，含不及格课程），不是"通过课程的学分"；
- * 没有绩点的记录（等级制通过、免修、还没出分）整体跳过，不当作 0 分拉低平均。
+ * 分母**只累计 GPA 集合内的学分**：缺考、不及格、辅修、免修、无绩点课程
+ * 分子分母同时剔除。这样 77.26 ÷ 32.3 ≈ 2.39，与教务评优 / 综测口径一致；
+ * 若把缺考按 0 计入分母（77.26 ÷ 35.3 ≈ 2.19）属于另一种口径，本 App 不采用。
  */
 private fun creditWeightedGpa(items: List<GradeItem>): Double {
     var weighted = 0.0
     var credits = 0.0
     for (item in items) {
-        if (item.credit <= 0.0) continue
+        if (!inGpaSet(item)) continue
         val gp = gradePointOf(item) ?: continue
         weighted += gp * item.credit
         credits += item.credit
     }
     return if (credits > 0.0) weighted / credits else 0.0
+}
+
+/**
+ * V51：「获得学分」只累加已通过课程。
+ * 缺考、不及格、修读中都不属于「已获得」，不能把全部选课学分直接求和。
+ */
+private fun earnedCredits(items: List<GradeItem>): Double =
+    items.filter { it.credit > 0.0 && isPassedCourse(it) }.sumOf { it.credit }
+
+/**
+ * V51：平均成绩 = Σ(学分 × 百分制成绩) ÷ Σ参与计算的百分制课程学分。
+ *
+ * 只收能解析成数字的成绩：等级制（优/良/中/及格）与缺考不混进百分制均分，
+ * 否则等于私自给等级课编了个等效分，结果谁也复现不出来。
+ * 等级课的等效均分若需要展示，应单独另算，不与这里共用一个数字。
+ */
+private fun creditWeightedAverage(items: List<GradeItem>): Double {
+    var sum = 0.0
+    var credits = 0.0
+    for (item in items) {
+        if (item.credit <= 0.0) continue
+        val score = item.score.trim().toDoubleOrNull() ?: continue
+        sum += score * item.credit
+        credits += item.credit
+    }
+    return if (credits > 0.0) sum / credits else 0.0
 }
 
 /** 等级制成绩折算为数值（仅用于排序 / 进度条，展示仍用原始文本） */
@@ -1728,14 +1820,15 @@ private fun buildGradeBook(grades: List<GradeItem>): GradeBook {
                     progress = (numeric / 100.0).toFloat().coerceIn(0f, 1f)
                 )
             }
-            val numericScores = g.items.mapNotNull { it.score.trim().toDoubleOrNull() }
             GradeBookTerm(
                 name = termName,
                 year = yearName,
-                average = if (numericScores.isNotEmpty()) numericScores.average() else 0.0,
-                // V50：学分加权（原来直接对各科绩点取算术平均，结果偏高）
+                // V51：百分制学分加权均分（等级课不混入）；原来是各科分数算术平均
+                average = creditWeightedAverage(g.items),
+                // V51：GPA 集合（剔除缺考 / 不及格 / 辅修，分子分母同步过滤）
                 gpa = creditWeightedGpa(g.items),
-                credits = g.items.sumOf { it.credit },
+                // V51：获得学分只算已通过课程；原来直接 sum 全部选课学分（把缺考算进来了）
+                credits = earnedCredits(g.items),
                 courses = courses
             )
         }
@@ -1915,7 +2008,9 @@ private fun GradeRow(g: GradeItem, showTerm: Boolean = true) {
                     text = buildString {
                         if (showTerm && g.term.isNotBlank()) append(g.term).append(" · ")
                         append("学分 ").append(fmtDouble(g.credit, 1))
-                        append(" · 绩点 ").append(fmtDouble(g.gradePoint, 2))
+                        // V51：没有绩点（缺考 / 缓考 / 免修）显示「—」，不显示 0.00 误导成计入 GPA
+                        val gp = gradePointOf(g)
+                        append(" · 绩点 ").append(if (gp != null) fmtDouble(gp, 2) else "—")
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.outline
@@ -1934,12 +2029,18 @@ private fun GradeRow(g: GradeItem, showTerm: Boolean = true) {
     }
 }
 
-/** 成绩状态标签：已通过 / 修读中 / 未修读 */
+/** 成绩状态标签：已通过 / 不及格 / 缺考 / 修读中 / 未修读 */
 @Composable
 private fun GradeStatusTag(g: GradeItem) {
+    val raw = g.score.trim()
+    val failed = raw.contains("缺考") ||
+        raw.contains("不及格") || raw.contains("不合格") || raw.contains("不通过") ||
+        (raw.toDoubleOrNull()?.let { it < 60.0 } == true)
     val (text, bg, fg) = when {
-        g.score.isBlank() && !g.passed -> Triple("未修读", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.outline)
+        raw.isBlank() && !g.passed -> Triple("未修读", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.outline)
+        raw.contains("缺考") -> Triple("缺考", FailRed.copy(alpha = 0.12f), FailRed)
         g.passed -> Triple("已通过", MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), MaterialTheme.colorScheme.primary)
+        failed -> Triple("不及格", FailRed.copy(alpha = 0.12f), FailRed)
         else -> Triple("修读中", MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f), MaterialTheme.colorScheme.onSecondaryContainer)
     }
     Surface(
