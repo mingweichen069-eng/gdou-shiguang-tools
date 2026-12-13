@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.jetbrains.compose.resources.StringResource
 import shiguangschedule.shared.generated.resources.Res
+import shiguangschedule.shared.generated.resources.nav_agenda
 import shiguangschedule.shared.generated.resources.nav_course_schedule
 import shiguangschedule.shared.generated.resources.nav_today_schedule
 import shiguangschedule.shared.generated.resources.theme_dark
@@ -52,7 +53,10 @@ enum class StartScreen(val value: String, val labelRes: StringResource) {
     COURSE_SCHEDULE("COURSE_SCHEDULE", Res.string.nav_course_schedule),
 
     /** 今日课表 */
-    TODAY_SCHEDULE("TODAY_SCHEDULE", Res.string.nav_today_schedule);
+    TODAY_SCHEDULE("TODAY_SCHEDULE", Res.string.nav_today_schedule),
+
+    /** 日程（V55 新增的一级页） */
+    AGENDA("AGENDA", Res.string.nav_agenda);
 
     companion object {
         fun fromString(value: String?): StartScreen {

@@ -29,7 +29,8 @@
     <string name="floating_course_hint">已掛起，左右滑周點擊空白處放下</string>
     <string name="nav_today_schedule">學業概覽</string>
     <string name="nav_course_schedule">課表</string>
-    <string name="nav_settings">我的</string>
+    <string name="nav_settings">設定</string>
+    <string name="nav_agenda">日程</string>
     <string name="title_today_schedule">今日課表</string>
     <string name="text_no_courses_today">今天沒有課程</string>
     <string name="title_vacation_until_start">假期中（距離開學還有%1$s天）</string>

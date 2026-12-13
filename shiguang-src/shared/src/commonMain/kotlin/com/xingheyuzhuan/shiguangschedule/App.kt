@@ -39,6 +39,7 @@ import com.xingheyuzhuan.shiguangschedule.ui.schoolselection.web.WebViewScreen
 import com.xingheyuzhuan.shiguangschedule.ui.sync.SyncCenterScreen
 import com.xingheyuzhuan.shiguangschedule.ui.sync.BackgroundSync
 import com.xingheyuzhuan.shiguangschedule.ui.sync.BackgroundSyncHost
+import com.xingheyuzhuan.shiguangschedule.ui.agenda.AgendaScreen
 import com.xingheyuzhuan.shiguangschedule.ui.settings.SettingsScreen
 import com.xingheyuzhuan.shiguangschedule.ui.settings.SettingsViewModel
 import com.xingheyuzhuan.shiguangschedule.ui.settings.additional.LanguageSettingScreen
@@ -77,6 +78,7 @@ fun App() {
                 when (state.appSettings.startScreen) {
                     StartScreen.COURSE_SCHEDULE -> Destination.CourseSchedule
                     StartScreen.TODAY_SCHEDULE -> Destination.TodaySchedule
+                    StartScreen.AGENDA -> Destination.Agenda
                 }
             }
             AppNavigation(startDestination = startDest)
@@ -248,6 +250,7 @@ fun ScreenContent(
         )
         Destination.Settings -> SettingsScreen(onNavigate, onBack)
         Destination.TodaySchedule -> TodayScheduleScreen(onNavigate, onBack)
+        Destination.Agenda -> AgendaScreen()
         Destination.ManageCourseTables -> ManageCourseTablesScreen(onBack)
         Destination.SchoolSelectionListScreen -> SchoolSelectionListScreen(onNavigate, onBack)
         Destination.CourseTableConversion -> CourseTableConversionScreen(onNavigate, onBack)

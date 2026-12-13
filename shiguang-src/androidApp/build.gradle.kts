@@ -19,8 +19,8 @@ android {
         applicationId = "com.xingheyuzhuan.shiguangschedule"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 54
-        versionName = "2.1.9"  // 未公开新版本 V54
+        versionCode = 55
+        versionName = "2.2.0"  // V55：新增「日程」一级页 + 「设置」独立入口
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
