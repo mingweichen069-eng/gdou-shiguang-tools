@@ -2,7 +2,10 @@
  * 广东海洋大学 · 导入各学期课表（选课记录版）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.7
+ * @version 1.8
+ *
+ * V56：成绩的学期号统一成「第N学期」再拼进 term，供原生按
+ * 「学年 + 学期 + 入学年」推断年级；修复只有大二/大三成绩时被错放成大一大二。
  *
  * V50：本入口**仅**导入个人各学期课表（选课记录 → 课程 / 学分 / 公选模块 /
  * 开学日期 / 作息）。成绩、考试、空教室等其他数据请点击首页右上角「数据中心」导入，
@@ -80,6 +83,25 @@ const TimeSlotsYangjiang = [
 const DAY_MAP = { "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7 };
 const TERM_MAP = { "3": "第1学期", "12": "第2学期", "16": "第3学期" };
 const TERM_ORDER = { "3": 0, "12": 1, "16": 2 };
+
+/**
+ * V56：学期号统一成「第N学期」，供原生按「学年 + 学期 + 入学年」定年级。
+ * 旧写法 term 直接拼 xqm，遇到正方代码 3 / 12 / 16 时，原生会把它读成
+ * 「第3学期」（短学期）或干脆丢掉，导致「大二上 / 大三上」被错放成「大一上 / 大一下」。
+ * 优先用中文名（xqmmc），没有才按正方代码映射：3=第一、12=第二、16=第三。
+ */
+function termNoLabel(v) {
+    const s = String(v == null ? "" : v).trim();
+    if (!s) return "";
+    const cn = s.match(/第\s*([123一二三])\s*学期/);
+    if (cn) return "第" + ({ "一": 1, "二": 2, "三": 3 }[cn[1]] || parseInt(cn[1], 10)) + "学期";
+    if (/短学期|暑期/.test(s)) return "第3学期";
+    if (/下学期/.test(s)) return "第2学期";
+    if (/上学期/.test(s)) return "第1学期";
+    if (TERM_MAP[s]) return TERM_MAP[s];              // 正方代码 3 / 12 / 16
+    if (/^[123]$/.test(s)) return "第" + s + "学期";   // 1 / 2 / 3
+    return "";
+}
 
 // ======== 成绩/考试解析（三合一复用，来自 gdou_exam.js） ========
 function geNum(v) {
@@ -400,8 +422,10 @@ function gradesFromItems(items) {
         const scoreRaw = String(r.cj ?? r.zcj ?? r.zpcj ?? r.bfzcj ?? "").trim();
         if (!scoreRaw) continue;
         const score = geNum(scoreRaw);
+        const xnPage = String(r.xnmc || "");
+        const xqPage = termNoLabel(r.xqmmc || r.xqm || r.xq);
         out.push({
-            term: String(r.xnmc || ""),
+            term: xnPage ? xnPage + (xqPage ? " " + xqPage : "") : "",
             course, score: scoreRaw,
             credit: geNum(r.xf), gradePoint: geNum(r.jd ?? r.jcjd),
             passed: isNaN(score) ? /优秀|良好|中等|及格|合格/.test(scoreRaw) : score >= 60
@@ -534,7 +558,7 @@ function gradeItemsFromApi(items) {
         ).trim();
         if (!scoreRaw || scoreRaw === "null" || scoreRaw === "undefined") continue;
         const xn = String(r.xnmc || r.xnm || r.xn || "").trim();
-        const xq = String(r.xqmmc || r.xqm || r.xq || "").trim();
+        const xq = termNoLabel(r.xqmmc || r.xqm || r.xq);
         const s = gnum(scoreRaw);
         out.push({
             term: xn ? xn + (xq ? " " + xq : "") : "",
@@ -1013,7 +1037,7 @@ function buildCourseCredits(items) {
             course: String(it.kcmc || "").trim(),
             code: String(it.kch || "").trim(),
             credit: num(it.xf),
-            term: xn + " " + (TERM_MAP[xq] || ("学期" + xq)),
+            term: xn + " " + (TERM_MAP[xq] || termNoLabel(xq) || ("第" + xq + "学期")),
             xn: xn, xq: xq,
             nature: String(it.kcxzmc || "").trim(),
             category: String(it.kclbmc || "").trim(),

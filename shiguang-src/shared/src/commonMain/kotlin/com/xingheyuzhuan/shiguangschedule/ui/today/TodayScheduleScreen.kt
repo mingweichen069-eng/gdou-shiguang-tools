@@ -526,7 +526,7 @@ private fun GradesTab(
 
     // V30：没有成绩也保留完整页面结构，只把数字归零；不再用居中大空态挡住功能。
     val book = remember(allGrades, enrollYear) {
-        if (emptyMode) emptyGradeBook(enrollYear) else buildGradeBook(allGrades)
+        if (emptyMode) emptyGradeBook(enrollYear) else buildGradeBook(allGrades, enrollYear)
     }
     var selectedYear by remember { mutableStateOf(book.defaultYear) }
     var selectedTerm by remember { mutableStateOf(book.defaultTerm) }
@@ -2339,14 +2339,15 @@ private fun gradeLevelScore(text: String): Double = when (text.trim()) {
 
 /**
  * 从真实成绩记录派生「年级 → 学期 → 课程」结构。
- * 年级沿用 groupGradesByTerm 的「按位置生成」规则（最下面 = 大一上）；
+ * 年级优先按「学年起点 - 入学年 + 1」推断（V56 修：只有大二/大三成绩时不再被顶成大一），
+ * 取不到入学年才退回 groupGradesByTerm 的按位置规则（最下面 = 大一上）；
  * 学期由年级标签末字（上/下/短）映射；统计值全部来自真实 GradeItem，不内置任何示例分数。
  */
-private fun buildGradeBook(grades: List<GradeItem>): GradeBook {
-    val groups = groupGradesByTerm(grades) // 从新到旧
+private fun buildGradeBook(grades: List<GradeItem>, enrollYear: Int? = null): GradeBook {
+    val groups = groupGradesByTerm(grades, enrollYear) // 从新到旧
     val byYear = LinkedHashMap<String, MutableList<GradeTermGroup>>()
     for (g in groups) {
-        val yearName = Regex("(大[一二三四五六七八九十]+)")
+        val yearName = Regex("(大[一二三四五六七八九十\\d]+)")
             .find(g.gradeLabel)?.groupValues?.get(1) ?: "其他"
         byYear.getOrPut(yearName) { mutableListOf() }.add(g)
     }
@@ -2432,20 +2433,35 @@ private fun termSortKey(code: String): Int {
  */
 private fun parseGradeTerm(t: String): Pair<Int, Int> {
     val year = Regex("(20\\d{2})").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-    val dot = Regex("""20\d{2}\s*[.．]\s*([123])(?!\d)""").find(t)
-    // 去掉 "2024-2025" 这类学年串，避免把其中的数字误判成学期号
-    val rest = t.replace(Regex("""20\d{2}\s*[-－–—]\s*20\d{2}"""), " ")
-    val termByCn = Regex("""第\s*([123])\s*学期""").find(rest)
-    val termByNum = Regex("""(?:^|\s)([123])(?:\s|$)""").find(rest)
+    // 先扣掉「2024-2025 学年」区间，避免区间里的数字被当成学期号
+    val range = Regex("""20\d{2}\s*[-－–—]\s*20\d{2}\s*(?:学年(?:度)?)?""").find(t)
+    val rest = if (range != null) t.removeRange(range.range) else t
+    val byCn = Regex("""第\s*([123一二三])\s*学期""").find(rest)?.groupValues?.get(1)
+    val dot = Regex("""[.．]\s*([123一二三])(?![\d一二三四五六七八九])""").find(rest)?.groupValues?.get(1)
+    val byDash = Regex("""[-－–—]\s*([123一二三])\s*$""").find(rest)?.groupValues?.get(1)
+    val byNum = Regex("""(?:^|\s)([123一二三])(?=\s|$)""").find(rest)?.groupValues?.get(1)
+    val trimmed = rest.trim()
     val no = when {
-        dot != null -> dot.groupValues[1].toIntOrNull() ?: 1
-        termByCn != null -> termByCn.groupValues[1].toIntOrNull() ?: 1
-        rest.contains("下学期") || rest.contains("第二学期") || rest.contains("下") -> 2
-        rest.contains("短学期") || rest.contains("第三学期") -> 3
-        termByNum != null -> termByNum.groupValues[1].toIntOrNull() ?: 1
+        byCn != null -> cnTermNo(byCn)
+        dot != null -> cnTermNo(dot)
+        trimmed.contains("短学期") || trimmed.contains("暑期") -> 3
+        trimmed.contains("下学期") -> 2
+        trimmed.contains("上学期") -> 1
+        byDash != null -> cnTermNo(byDash)
+        byNum != null -> cnTermNo(byNum)
+        trimmed.endsWith("上") -> 1
+        trimmed.endsWith("下") -> 2
         else -> 1
     }
     return year to no.coerceIn(1, 3)
+}
+
+/** 「1 / 2 / 3 / 一 / 二 / 三」→ 学期序号 */
+private fun cnTermNo(s: String): Int = when (s) {
+    "一" -> 1
+    "二" -> 2
+    "三" -> 3
+    else -> s.toIntOrNull() ?: 1
 }
 
 /**
@@ -2461,7 +2477,10 @@ private fun gradeLabelByPosition(bottomIndex: Int): String {
 }
 
 /** 按学期分组并从新到旧排序；年级标签一律按位置生成（最下 = 大一上） */
-private fun groupGradesByTerm(grades: List<GradeItem>): List<GradeTermGroup> {
+private fun groupGradesByTerm(
+    grades: List<GradeItem>,
+    enrollYear: Int? = null
+): List<GradeTermGroup> {
     if (grades.isEmpty()) return emptyList()
     val buckets = LinkedHashMap<String, MutableList<GradeItem>>()
     for (g in grades) {
@@ -2481,12 +2500,33 @@ private fun groupGradesByTerm(grades: List<GradeItem>): List<GradeTermGroup> {
         )
     }.sortedByDescending { it.sortKey }
     val last = sorted.size - 1
+    // V56 修复：年级按「真实学年 - 入学年 + 1」推断。
+    // 旧逻辑一律按位置（最下面 = 大一上），数据里最早只有大二上时就整体上移成大一大二，
+    // 于是「大二上 / 大三上」被错放成「大一上 / 大一下」。只有大一大二齐全时才碰巧正确。
     return sorted.mapIndexed { idx, g ->
+        val yearStart = g.sortKey / 10
+        val byEnroll = enrollYear?.takeIf { yearStart > 0 }?.let { enroll ->
+            val gradeNum = yearStart - enroll + 1
+            if (gradeNum in 1..10) "大${gradeChineseNum(gradeNum)}" + termSuffix(g.termNo) else null
+        }
         g.copy(
-            gradeLabel = gradeLabelByPosition(last - idx),
+            gradeLabel = byEnroll ?: gradeLabelByPosition(last - idx),
             isCurrent = idx == 0
         )
     }
+}
+
+/** 1..10 → 一..十；超出直接数字（与 ViewModel 的 gradeChinese 保持一致） */
+private fun gradeChineseNum(n: Int): String {
+    val cn = arrayOf("", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
+    return cn.getOrNull(n)?.takeIf { it.isNotBlank() } ?: n.toString()
+}
+
+/** 学期序号 → 上 / 下 / 短 */
+private fun termSuffix(termNo: Int): String = when (termNo) {
+    1 -> "上"
+    2 -> "下"
+    else -> "短"
 }
 
 /** 单个学期的折叠夹层：点标题展开/收起该学期各学科分数 */
