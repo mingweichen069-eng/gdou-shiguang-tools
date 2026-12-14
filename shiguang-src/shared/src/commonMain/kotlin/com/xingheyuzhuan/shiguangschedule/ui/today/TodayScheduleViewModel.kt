@@ -720,6 +720,37 @@ fun enrollYearFrom(studentId: String?): Int? {
     return if (y in 2000..2099) y else null
 }
 
+/**
+ * V57：入学年份的多来源兜底。
+ *
+ * 适配脚本的 extractProfile 只回传 专业 / 年级 / 学院，**从来没有写过学号**，
+ * 所以 report.profile.studentId 一直是空串——V56 里「按学年推断年级」的分支从未执行，
+ * 成绩页仍然是老样子（按位置：最下 = 大一上）。
+ *
+ * 顺位：profile.studentId → 排名缓存的「年级 / 学号」列 → 登录账号（统一身份认证用学号）。
+ * 排名缓存里全班的年级相同，取任意一行都等价；都没有才返回 null（界面会提示按顺序推测）。
+ */
+fun enrollYearOf(report: AcademicReportData?, fallbackAccount: String? = null): Int? {
+    val candidates = buildList {
+        add(report?.profile?.studentId.orEmpty())
+        val boards = report?.rankBoards.orEmpty().ifEmpty { listOfNotNull(report?.rankBoard) }
+        boards.forEach { b ->
+            b.rows.forEach {
+                add(it.grade)
+                add(it.studentId)
+            }
+        }
+        add(fallbackAccount.orEmpty())
+    }
+    for (c in candidates) {
+        val t = c.trim()
+        if (t.length < 4) continue
+        val y = t.take(4).toIntOrNull() ?: continue
+        if (y in 2000..2100) return y
+    }
+    return null
+}
+
 enum class TodayStatus { Normal, NoSemesterConfig, SemesterEnded, Vacation }
 
 sealed class TodayUiState {

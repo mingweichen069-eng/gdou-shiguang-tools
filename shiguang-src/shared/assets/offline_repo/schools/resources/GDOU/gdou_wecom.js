@@ -2,7 +2,7 @@
  * 广东海洋大学 · 导入各学期课表（选课记录版）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.8
+ * @version 1.9
  *
  * V56：成绩的学期号统一成「第N学期」再拼进 term，供原生按
  * 「学年 + 学期 + 入学年」推断年级；修复只有大二/大三成绩时被错放成大一大二。
@@ -988,8 +988,13 @@ function num(v) {
 
 /** 从选课记录里解析专业名 / 年级 / 学院（字段因接口而异，逐个尝试） */
 function extractProfile(items) {
-    let major = "", grade = "", college = "";
+    let major = "", grade = "", college = "", studentId = "";
     for (const it of items) {
+        // V57：学号（成绩/课表记录里的 xh 字段），成绩页要靠它算年级
+        if (!studentId) {
+            const sid = String(it.xh_id || it.xh || it.xsxh || it.studentId || "").trim();
+            if (/^\d{8,20}$/.test(sid)) studentId = sid;
+        }
         if (!major && (it.zymc || it.zy || it.major)) {
             major = String(it.zymc || it.zy || it.major).trim();
         }
@@ -1001,7 +1006,11 @@ function extractProfile(items) {
             if (m) grade = m[1];
         }
     }
-    return { major, grade, college };
+    if (!studentId) {
+        const m = String(collectAllText() || "").match(/学号[:：\s]*(\d{8,20})/);
+        if (m) studentId = m[1];
+    }
+    return { major, grade, college, studentId };
 }
 
 /** 按专业匹配硬编码培养方案；未命中返回 matched:false（不写死任何专业） */

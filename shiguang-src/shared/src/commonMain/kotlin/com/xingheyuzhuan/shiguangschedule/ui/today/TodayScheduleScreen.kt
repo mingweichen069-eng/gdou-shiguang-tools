@@ -212,7 +212,8 @@ fun TodayScheduleScreen(
                 report = report,
                 plan = plan,
                 activeTerm = activeTerm,
-                enrollYear = enrollYearFrom(report?.profile?.studentId),
+                // V57：profile 里没有学号，改用多来源兜底（排名缓存 / 登录账号）
+                enrollYear = enrollYearOf(report, SyncSession.username),
                 onSelectTerm = viewModel::setActiveTerm,
                 onOpenImport = openFullImport,
                 emptyRoomReport = emptyRoomReport,
@@ -630,6 +631,15 @@ private fun GradesTab(
                         onClick = { selectedYear = name }
                     )
                 }
+            }
+            // V57：拿不到入学年时明确告知（否则用户只会看到年级被顺序平移）
+            if (enrollYear == null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "未识别到学号，年级按学期先后顺序推测。到数据中心导入一次「课表」或「排名」即可按真实年级显示。",
+                    fontSize = 11.sp,
+                    color = cs.outline
+                )
             }
         }
 
