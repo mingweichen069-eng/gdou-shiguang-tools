@@ -2,10 +2,17 @@
  * 广东海洋大学 · 导入各学期课表（选课记录版）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 1.9
+ * @version 2.0
  *
  * V56：成绩的学期号统一成「第N学期」再拼进 term，供原生按
  * 「学年 + 学期 + 入学年」推断年级；修复只有大二/大三成绩时被错放成大一大二。
+ *
+ * V58：成绩补齐所有学年。
+ *   ① 旧逻辑「已有 ≥3 条就不再逐学年补全」+「一到 3 条立刻 break」，
+ *      导致只拿到教务默认返回的近两个学期（大二上 / 大三上）；
+ *   ② 去重键是「课程|成绩」，不同学期的同名同分课程会被判重丢弃；
+ *   现改为：按选课记录里的真实学年逐学年查询，连续 3 个学年无新增才停；
+ *   去重键带上学期，页面解析的无学期条目按「课程+成绩」认领并补学期。
  *
  * V50：本入口**仅**导入个人各学期课表（选课记录 → 课程 / 学分 / 公选模块 /
  * 开学日期 / 作息）。成绩、考试、空教室等其他数据请点击首页右上角「数据中心」导入，
@@ -522,19 +529,27 @@ function gurl(path, combo) {
     return u;
 }
 
-/** 学年学期组合：xnm 为学年起始年，xqm 3=上 / 12=下 / 空=全部 */
-function gradeTermCombos() {
+/**
+ * 逐学年补全用的查询组合：xnm 为学年起始年，xqm 留空 = 该学年上下两个学期一起返回。
+ *
+ * V58：优先用选课记录里**真实出现过**的学年（knownTerms，来自 GATEWAY_JSON_PATH 的全量选课记录），
+ * 再用近 6 个学年兜底。旧的固定 4 年 + 上/下拆开查，既漏了插班/延毕的学年，
+ * 又多花一倍请求，且「全部学年」一次查询在部分定制版上只返回近两学期。
+ */
+function gradeTermCombos(knownTerms) {
+    const out = [], seen = new Set();
+    const push = (xnm) => {
+        const y = String(xnm == null ? "" : xnm).trim();
+        if (!/^\d{4}$/.test(y) || seen.has(y)) return;
+        seen.add(y);
+        out.push({ xnm: y, xqm: "" });
+    };
+    for (const t of (knownTerms || [])) push(t && (t.xn || t.xnm));
     const now = new Date();
     let y = now.getFullYear();
     if (now.getMonth() + 1 < 8) y -= 1;
-    const combos = [{ xnm: "", xqm: "" }];
-    for (let i = 0; i < 4; i++) {
-        const yn = y - i;
-        combos.push({ xnm: String(yn), xqm: "" });
-        combos.push({ xnm: String(yn), xqm: "3" });
-        combos.push({ xnm: String(yn), xqm: "12" });
-    }
-    return combos;
+    for (let i = 0; i < 6; i++) push(y - i);
+    return out;
 }
 
 /** 判断原始记录是否像成绩（有课程名 + 成绩/学分/绩点之一） */
@@ -546,9 +561,10 @@ function isGradeRecord(r) {
     return !!(hasCourse && hasScore);
 }
 
-/** 正方成绩 JSON → 统一 GradeItem 列表 */
-function gradeItemsFromApi(items) {
+/** 正方成绩 JSON → 统一 GradeItem 列表（combo = 本次查询的学年，用于缺失学年时的兜底） */
+function gradeItemsFromApi(items, combo) {
     const out = [];
+    const comboXn = String((combo && combo.xnm) || "").trim();
     for (const r of items) {
         if (!isGradeRecord(r)) continue;
         const course = courseFromTitle(r.kcmc || r.kcm || r.kkcmc || r.courseName || "");
@@ -557,7 +573,9 @@ function gradeItemsFromApi(items) {
             r.cj ?? r.zcj ?? r.zpcj ?? r.bfzcj ?? r.xscj ?? r.cjmc ?? ""
         ).trim();
         if (!scoreRaw || scoreRaw === "null" || scoreRaw === "undefined") continue;
-        const xn = String(r.xnmc || r.xnm || r.xn || "").trim();
+        // V58：记录里常没有 xnmc，此时若不给学年，term 会只剩「第1学期」，
+        // 原生侧全部塞进「未标注学期」，看着就像「其他年份没数据」。用查询的学年补上。
+        const xn = String(r.xnmc || r.xnm || r.xn || "").trim() || comboXn;
         const xq = termNoLabel(r.xqmmc || r.xqm || r.xq);
         const s = gnum(scoreRaw);
         out.push({
@@ -573,13 +591,33 @@ function gradeItemsFromApi(items) {
     return out;
 }
 
-/** 合并去重 */
+/**
+ * 合并去重。
+ *
+ * V58：键从「课程|成绩」改成「学期|课程|成绩」。
+ * 旧键会把不同学期的同名同分课程（大学英语、体育、高等数学重修等）判成同一条并丢弃，
+ * 也会让逐学年补全的结果互相覆盖——这是「只有大二上/大三上、其他年份没有数据」的第二成因。
+ */
 function gmerge(dst, src) {
-    const seen = new Set(dst.map(g => g.course + "|" + g.score));
+    const gkey = g => String(g.term || "").trim() + "|" + g.course + "|" + g.score;
+    const seen = new Set(dst.map(gkey));
     let added = 0;
     for (const g of src) {
-        const k = g.course + "|" + g.score;
+        const k = gkey(g);
         if (seen.has(k)) continue;
+        const term = String(g.term || "").trim();
+        // 页面解析的条目经常没有学期：按「课程+成绩」认领已有条目，补上学期而不是再加一条
+        const samePair = d => d.course === g.course && d.score === g.score;
+        if (!term) {
+            if (dst.some(d => samePair(d) && String(d.term || "").trim())) continue;
+        } else {
+            const hit = dst.find(d => samePair(d) && !String(d.term || "").trim());
+            if (hit) {
+                hit.term = term;
+                seen.add(k);
+                continue;
+            }
+        }
         seen.add(k); dst.push(g); added++;
     }
     return added;
@@ -623,7 +661,7 @@ async function probeGradeApi(path, combo) {
             }
             const items = gparseItems(r.raw);
             if (items && items.length) {
-                const gs = gradeItemsFromApi(items);
+                const gs = gradeItemsFromApi(items, combo);
                 if (gs.length) return { ok: true, grades: gs, status: t.method + " OK " + gs.length + "条" };
             }
             last = t.method + " HTTP" + r.status + " 非成绩 | " + gdiag(r.raw, 38);
@@ -635,7 +673,7 @@ async function probeGradeApi(path, combo) {
 }
 
 /** 后台抓成绩：激活 → 探测 → 遍历补全；返回 {grades, diag} */
-async function fetchGradesViaApi() {
+async function fetchGradesViaApi(knownTerms) {
     const diag = [];
     let grades = [], workingPath = "";
 
@@ -660,12 +698,28 @@ async function fetchGradesViaApi() {
         }
     }
 
-    if (workingPath && grades.length < 3) {
-        let added = 0;
-        for (const c of gradeTermCombos().slice(1)) {
+    // 逐学年补全：不再用「已有 3 条就够了」的判断提前退出。
+    // 教务「全部学年」一次查询在部分定制版上只回近两个学期，必须按学年再查一遍；
+    // 连续 4 个学年没有新增才认为到尽头（插班 / 延毕的年份在中间也不会被跳过）。
+    if (workingPath) {
+        let added = 0, idle = 0, tried = 0;
+        for (const c of gradeTermCombos(knownTerms)) {
+            if (tried >= 12 || idle >= 4) break;
+            tried++;
+            let inc = 0;
             const r = await probeGradeApi(workingPath, c);
-            if (r.ok) added += gmerge(grades, r.grades);
-            if (grades.length >= 3) break;
+            if (r.ok) inc = gmerge(grades, r.grades);
+            // 有些定制版忽略空的 xqm（只回默认学期），整年查不到就按上/下拆开再试
+            if (inc === 0) {
+                for (const sub of ["3", "12"]) {
+                    if (inc > 0) break;
+                    const rr = await probeGradeApi(workingPath, { xnm: c.xnm, xqm: sub });
+                    if (rr.ok) inc += gmerge(grades, rr.grades);
+                }
+            }
+            added += inc;
+            idle = inc > 0 ? 0 : idle + 1;
+            diag.push("学年 " + c.xnm + (inc > 0 ? " +" + inc : " 无"));
         }
         diag.push("遍历补全 +" + added + " 条，共 " + grades.length + " 条");
     }
@@ -673,7 +727,7 @@ async function fetchGradesViaApi() {
 }
 
 /** 供三合一复用：抓取成绩与考试，返回 {exams, grades, term, gradeDiag} */
-async function collectGradeExam() {
+async function collectGradeExam(knownTerms) {
     const term = pickTerm();
     const pageText = collectAllText();
     const diag = [];
@@ -685,13 +739,20 @@ async function collectGradeExam() {
 
     // ② 后台接口（对齐课表/考试范式，教务首页也能拿到）——本次核心修改
     try {
-        const api = await fetchGradesViaApi();
+        const api = await fetchGradesViaApi(knownTerms);
         const brief = api.diag.slice(0, 8).map(s => String(s).slice(0, 62));
         diag.push.apply(diag, brief);
         if (api.grades.length) {
             const added = gmerge(grades, api.grades);
             diag.push("后台合并 +" + added + " 条，成绩共 " + grades.length + " 条");
         }
+        // 学期分布：排查「某个年级没有数据」时直接看这行
+        const bucket = new Map();
+        for (const g of grades) {
+            const t = String(g.term || "未标注学期");
+            bucket.set(t, (bucket.get(t) || 0) + 1);
+        }
+        diag.push("学期分布 " + [...bucket.entries()].map(([t, c]) => t + "×" + c).join(" , ").slice(0, 96));
     } catch (e) { diag.push("后台异常 " + String(e && e.message || e)); }
 
     // ③ 兜底：fetch 手机版成绩页 HTML 解析
@@ -1181,7 +1242,8 @@ async function showAcademicOverview(items, bridgeP, bridge) {
         let exams = [], grades = [], geTerm = null;
         if (!courseOnlyEntry) try {
             bridge.showToast("课表已就绪，正在同步考试与成绩…");
-            const ge = await collectGradeExam();
+            // 选课记录里已经有全部学期，直接交给成绩抓取当「要查哪些学年」的清单
+            const ge = await collectGradeExam(terms);
             exams = ge.exams || [];
             grades = ge.grades || [];
             geTerm = ge.term;
