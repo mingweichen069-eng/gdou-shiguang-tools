@@ -2,10 +2,16 @@
  * 广东海洋大学 · 导入各学期课表（选课记录版）
  * @date 2026-11-29
  * @author GDou Student（基于拾光课程表社区 GDOU_01 适配器思路，Apache-2.0）
- * @version 2.0
+ * @version 2.1
  *
  * V56：成绩的学期号统一成「第N学期」再拼进 term，供原生按
  * 「学年 + 学期 + 入学年」推断年级；修复只有大二/大三成绩时被错放成大一大二。
+ *
+ * V59：成绩按「学年 × 学期」分别查询。
+ *   教务在 xqm 留空时按「第一学期」处理，且成绩行普遍不带学期字段，
+ *   于是每个学年都只剩第1学期（上学期独占、下学期全空）。
+ *   现对每个学年分别查 xqm=3（上）与 xqm=12（下），学期由查询参数盖章；
+ *   若两次返回完全一致（服务器忽略学期参数）则按第1学期合并并在日志注明。
  *
  * V58：成绩补齐所有学年。
  *   ① 旧逻辑「已有 ≥3 条就不再逐学年补全」+「一到 3 条立刻 break」，
@@ -552,6 +558,39 @@ function gradeTermCombos(knownTerms) {
     return out;
 }
 
+/**
+ * V59：抓一个学年的成绩——**按学期分别查**，不依赖记录自带学期。
+ *
+ * 旧做法只查 xnm=学年、xqm 留空，而教务在 xqm 为空时按「第一学期」处理，
+ * 加上成绩行本身没有学期字段，结果每个学年都只剩第1学期。
+ * 这里对同一学年分别查 xqm=3（上）与 xqm=12（下），学期由查询参数盖章。
+ *
+ * 有些定制版会忽略 xqm，两次返回完全一样：此时按第1学期合并，并在日志里写明，
+ * 避免把同一批课重复算成上、下两个学期。
+ */
+function gradeSignature(list) {
+    return list.map(function (g) { return g.course + "|" + g.score; }).sort().join(";");
+}
+
+async function fetchYearGrades(path, year, diag) {
+    const up = await probeGradeApi(path, { xnm: year, xqm: "3" });
+    const down = await probeGradeApi(path, { xnm: year, xqm: "12" });
+    let A = up.ok ? up.grades : [], B = down.ok ? down.grades : [];
+    if (A.length && B.length && gradeSignature(A) === gradeSignature(B)) {
+        // 学期参数被忽略：再试两学期制的 2，仍一样就只能按第1学期收
+        const alt = await probeGradeApi(path, { xnm: year, xqm: "2" });
+        const C = alt.ok ? alt.grades : [];
+        if (C.length && gradeSignature(C) !== gradeSignature(A)) {
+            diag.push("学年 " + year + " 用 xqm=2 取到下学期 " + C.length + " 条");
+            B = C;
+        } else {
+            diag.push("学年 " + year + " 学期参数无效，按第1学期合并 " + A.length + " 条");
+            return { grades: A };
+        }
+    }
+    return { grades: A.concat(B) };
+}
+
 /** 判断原始记录是否像成绩（有课程名 + 成绩/学分/绩点之一） */
 function isGradeRecord(r) {
     if (!r || typeof r !== "object") return false;
@@ -576,7 +615,10 @@ function gradeItemsFromApi(items, combo) {
         // V58：记录里常没有 xnmc，此时若不给学年，term 会只剩「第1学期」，
         // 原生侧全部塞进「未标注学期」，看着就像「其他年份没数据」。用查询的学年补上。
         const xn = String(r.xnmc || r.xnm || r.xn || "").trim() || comboXn;
-        const xq = termNoLabel(r.xqmmc || r.xqm || r.xq);
+        // V59：成绩行普遍不带学期字段（或为空），此时由「本次查询的学期参数」盖章。
+        // 教务在 xqm 为空时按第一学期处理，这也是「每个学年只有第1学期」的直接原因。
+        let xq = termNoLabel(r.xqmmc || r.xqm || r.xq);
+        if (!xq && combo && combo.xqm) xq = termNoLabel(combo.xqm);
         const s = gnum(scoreRaw);
         out.push({
             term: xn ? xn + (xq ? " " + xq : "") : "",
@@ -688,38 +730,36 @@ async function fetchGradesViaApi(knownTerms) {
         if (candidates.indexOf(p) < 0 && candidates.length < 12) candidates.push(p);
     }
 
+    // 先探一次接口：只用来确认哪条路径能用，结果留作兜底（不直接并进主表，
+    // 因为它不带学期，混进来会占掉「第1学期」的位置）
+    let fallback = [];
     for (const p of candidates) {
         const r = await probeGradeApi(p, { xnm: "", xqm: "" });
         diag.push(p.split("/").pop().replace(/\?.*/, "") + " → " + r.status);
         if (r.ok && r.grades.length) {
             workingPath = p;
-            gmerge(grades, r.grades);
+            fallback = r.grades;
             break;
         }
     }
 
-    // 逐学年补全：不再用「已有 3 条就够了」的判断提前退出。
-    // 教务「全部学年」一次查询在部分定制版上只回近两个学期，必须按学年再查一遍；
-    // 连续 4 个学年没有新增才认为到尽头（插班 / 延毕的年份在中间也不会被跳过）。
+    // 逐学年 × 逐学期补全。不做任何「够几条就停」的判断，
+    // 连续 3 个学年都没有新增才认为到尽头（插班 / 延毕的年份在中间也不会被跳过）。
     if (workingPath) {
         let added = 0, idle = 0, tried = 0;
         for (const c of gradeTermCombos(knownTerms)) {
-            if (tried >= 12 || idle >= 4) break;
+            if (tried >= 8 || idle >= 3) break;
             tried++;
-            let inc = 0;
-            const r = await probeGradeApi(workingPath, c);
-            if (r.ok) inc = gmerge(grades, r.grades);
-            // 有些定制版忽略空的 xqm（只回默认学期），整年查不到就按上/下拆开再试
-            if (inc === 0) {
-                for (const sub of ["3", "12"]) {
-                    if (inc > 0) break;
-                    const rr = await probeGradeApi(workingPath, { xnm: c.xnm, xqm: sub });
-                    if (rr.ok) inc += gmerge(grades, rr.grades);
-                }
-            }
+            const r = await fetchYearGrades(workingPath, c.xnm, diag);
+            const inc = gmerge(grades, r.grades);
             added += inc;
             idle = inc > 0 ? 0 : idle + 1;
             diag.push("学年 " + c.xnm + (inc > 0 ? " +" + inc : " 无"));
+        }
+        // 逐学年一条都没补进来（接口对 xnm/xqm 不认），才退回「整表」结果
+        if (added === 0 && fallback.length) {
+            gmerge(grades, fallback);
+            diag.push("逐学年无结果，回退整表 " + grades.length + " 条");
         }
         diag.push("遍历补全 +" + added + " 条，共 " + grades.length + " 条");
     }

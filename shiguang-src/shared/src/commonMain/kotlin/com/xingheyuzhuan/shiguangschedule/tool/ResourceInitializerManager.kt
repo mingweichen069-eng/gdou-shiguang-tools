@@ -44,7 +44,7 @@ class ResourceInitializerManager(
          * 内置离线仓库版本。每次修改 offline_repo 内的适配器/索引/脚本后必须递增此值，
          * 否则覆盖安装时旧 repo 会被直接复用，导致新增脚本（如 gdou_exam.js）缺失。
          */
-        private const val BUNDLED_REPO_VERSION = "gdou-v58-20261214-30"
+        private const val BUNDLED_REPO_VERSION = "gdou-v59-20261214-31"
     }
 
     /**

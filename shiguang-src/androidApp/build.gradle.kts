@@ -19,8 +19,8 @@ android {
         applicationId = "com.xingheyuzhuan.shiguangschedule"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.targetSdk.get().toInt()
-        versionCode = 58
-        versionName = "2.2.3"  // V58：成绩逐学年补全，修好「其他年份没有数据」
+        versionCode = 59
+        versionName = "2.2.4"  // V59：成绩按「学年×学期」分别查询，修好「只有第1学期」
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
